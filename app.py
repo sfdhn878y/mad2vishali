@@ -1,0 +1,416 @@
+from flask import Flask
+from flask_sqlalchemy import SQLAlchemy
+
+
+
+
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+from datetime import datetime, timezone
+import sqlite3
+
+# Application configuration
+
+app = Flask(__name__)
+
+app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///gradex.db'
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config['SECRET_KEY'] = 'gradex-development-secret'
+
+db = SQLAlchemy(app)
+
+
+# Enable SQLite foreign key constraints
+
+@event.listens_for(Engine, "connect")
+def enable_foreign_keys(connection, connection_record):
+    if isinstance(connection, sqlite3.Connection):
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
+def current_time():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# 1. User Model
+
+class GradeXUser(db.Model):
+    __tablename__ = 'gradex_user'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(50), nullable=False)
+    email = db.Column(db.String(100), nullable=False, unique=True)
+    password = db.Column(db.String(255), nullable=False)
+    role = db.Column(db.String(20), nullable=False)
+    is_blocked = db.Column(db.Boolean, nullable=False, default=False)
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "role IN ('student', 'examiner', 'admin')",
+            name='valid_user_role'
+        ),
+    )
+
+
+# 2. Student Profile Model
+
+class GradeXUserProfile(db.Model):
+    __tablename__ = 'gradex_user_profile'
+
+    id = db.Column(db.Integer, primary_key=True)
+    address = db.Column(db.String(250), nullable=False)
+    phone = db.Column(db.String(15), nullable=False)
+    past_experience = db.Column(db.Text, default='')
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id', ondelete='CASCADE'),
+        nullable=False,
+        unique=True
+    )
+
+
+# 3. Examiner Profile Model
+
+class GradeXStaffProfile(db.Model):
+    __tablename__ = 'gradex_staff_profile'
+
+    id = db.Column(db.Integer, primary_key=True)
+    address = db.Column(db.String(250), nullable=False)
+    phone = db.Column(db.String(15), nullable=False)
+    past_experience = db.Column(db.Text, default='')
+    department = db.Column(db.String(100), nullable=False)
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id', ondelete='CASCADE'),
+        nullable=False,
+        unique=True
+    )
+
+
+# 4. Course Model
+
+class GradeXCourse(db.Model):
+    __tablename__ = 'gradex_course'
+
+    id = db.Column(db.Integer, primary_key=True)
+    course_code = db.Column(db.String(50), nullable=False, unique=True)
+    course_name = db.Column(db.String(100), nullable=False)
+    course_description = db.Column(db.Text, nullable=False)
+    course_duration = db.Column(db.Integer, nullable=False)
+    status = db.Column(db.String(20), nullable=False, default='Active')
+
+    __table_args__ = (
+        db.CheckConstraint(
+            'course_duration > 0',
+            name='positive_course_duration'
+        ),
+    )
+
+
+# 5. Examination Model
+
+class GradeXExam(db.Model):
+    __tablename__ = 'gradex_exam'
+
+    id = db.Column(db.Integer, primary_key=True)
+    exam_name = db.Column(db.String(100), nullable=False)
+    exam_description = db.Column(db.Text, nullable=False)
+    exam_type = db.Column(db.String(50), nullable=False, default='Viva')
+    duration = db.Column(db.Integer, nullable=False, default=30)
+    max_marks = db.Column(db.Integer, nullable=False, default=100)
+
+    slot_create_start_date = db.Column(db.DateTime, nullable=False)
+    slot_create_end_date = db.Column(db.DateTime, nullable=False)
+
+    booking_start_time = db.Column(db.DateTime, nullable=False)
+    booking_end_time = db.Column(db.DateTime, nullable=False)
+
+    exam_start_date = db.Column(db.Date, nullable=False)
+    exam_end_date = db.Column(db.Date, nullable=False)
+
+    course_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_course.id', ondelete='CASCADE'),
+        nullable=False
+    )
+
+    examiner_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id'),
+        nullable=False
+    )
+
+    slot_open = db.Column(db.Boolean, nullable=False, default=False)
+    booking_open = db.Column(db.Boolean, nullable=False, default=False)
+    results_published = db.Column(db.Boolean, nullable=False, default=False)
+    status = db.Column(db.String(30), nullable=False, default='Draft')
+
+    __table_args__ = (
+        db.CheckConstraint('duration > 0', name='positive_exam_duration'),
+        db.CheckConstraint('max_marks > 0', name='positive_max_marks'),
+        db.CheckConstraint(
+            'exam_end_date >= exam_start_date',
+            name='valid_exam_dates'
+        ),
+        db.CheckConstraint(
+            'booking_end_time > booking_start_time',
+            name='valid_booking_window'
+        ),
+        db.CheckConstraint(
+            'slot_create_end_date > slot_create_start_date',
+            name='valid_slot_window'
+        ),
+    )
+
+
+# 6. Question Model
+
+class GradeXQuestion(db.Model):
+    __tablename__ = 'gradex_question'
+
+    id = db.Column(db.Integer, primary_key=True)
+    question = db.Column(db.Text, nullable=False)
+    description = db.Column(db.Text, default='')
+    marks = db.Column(db.Integer, nullable=False)
+    weightage = db.Column(db.Integer, nullable=False, default=0)
+
+    exam_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_exam.id', ondelete='CASCADE'),
+        nullable=False
+    )
+
+    __table_args__ = (
+        db.CheckConstraint('marks > 0', name='positive_question_marks'),
+        db.CheckConstraint(
+            'weightage >= 0 AND weightage <= 100',
+            name='valid_weightage'
+        ),
+    )
+
+
+# 7. Slot Model
+
+class GradeXSlot(db.Model):
+    __tablename__ = 'gradex_slot'
+
+    id = db.Column(db.Integer, primary_key=True)
+    slot_date = db.Column(db.Date, nullable=False)
+    slot_time = db.Column(db.Time, nullable=False)
+    end_time = db.Column(db.Time, nullable=False)
+    capacity = db.Column(db.Integer, nullable=False)
+    meeting_link = db.Column(db.String(500), default='')
+    status = db.Column(db.String(20), nullable=False, default='Available')
+
+    exam_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_exam.id', ondelete='CASCADE'),
+        nullable=False
+    )
+
+    examiner_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id'),
+        nullable=False
+    )
+
+    __table_args__ = (
+        db.CheckConstraint('capacity > 0', name='positive_slot_capacity'),
+        db.CheckConstraint('end_time > slot_time', name='valid_slot_time'),
+        db.UniqueConstraint(
+            'examiner_id', 'slot_date', 'slot_time',
+            name='unique_examiner_slot'
+        ),
+    )
+
+
+# 8. Booking Model
+
+class GradeXBooking(db.Model):
+    __tablename__ = 'gradex_booking'
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    slot_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_slot.id', ondelete='CASCADE'),
+        nullable=False
+    )
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id'),
+        nullable=False
+    )
+
+    booking_date = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=current_time
+    )
+
+    status = db.Column(db.String(20), nullable=False, default='Booked')
+
+    assigned_examiner_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id'),
+        nullable=True
+    )
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            'slot_id', 'user_id',
+            name='unique_student_slot'
+        ),
+    )
+
+
+# 9. Mark Model
+
+class GradeXMark(db.Model):
+    __tablename__ = 'gradex_mark'
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    booking_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_booking.id', ondelete='CASCADE'),
+        nullable=False
+    )
+
+    question_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_question.id', ondelete='CASCADE'),
+        nullable=False
+    )
+
+    marks = db.Column(db.Integer, nullable=False)
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            'booking_id', 'question_id',
+            name='unique_question_mark'
+        ),
+        db.CheckConstraint('marks >= 0', name='non_negative_marks'),
+    )
+
+
+# 10. Evaluation Model
+
+class GradeXEvaluation(db.Model):
+    __tablename__ = 'gradex_evaluation'
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    booking_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_booking.id', ondelete='CASCADE'),
+        nullable=False,
+        unique=True
+    )
+
+    student_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id'),
+        nullable=False
+    )
+
+    examiner_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id'),
+        nullable=False
+    )
+
+    total_marks = db.Column(db.Integer, nullable=False, default=0)
+    remarks = db.Column(db.Text, default='')
+
+    evaluation_date = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=current_time
+    )
+
+    status = db.Column(db.String(30), nullable=False, default='Submitted')
+
+    __table_args__ = (
+        db.CheckConstraint(
+            'total_marks >= 0',
+            name='non_negative_total_marks'
+        ),
+    )
+
+
+# 11. Export Job Model
+
+class GradeXExportJob(db.Model):
+    __tablename__ = 'gradex_export_job'
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id', ondelete='CASCADE'),
+        nullable=False
+    )
+
+    status = db.Column(db.String(20), nullable=False, default='pending')
+    file_name = db.Column(db.String(200), default='')
+    message = db.Column(db.String(300), default='')
+
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=current_time
+    )
+
+
+# 12. Alert Model
+
+class GradeXAlert(db.Model):
+    __tablename__ = 'gradex_alert'
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey('gradex_user.id', ondelete='CASCADE'),
+        nullable=False
+    )
+
+    message = db.Column(db.Text, nullable=False)
+    is_read = db.Column(db.Boolean, nullable=False, default=False)
+
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=current_time
+    )
+
+
+
+
+if __name__ == '__main__':
+    with app.app_context():
+        db.create_all()
+
+        old_user = GradeXUser.query.filter_by(
+            email='admin@example.com'
+        ).first()
+
+        if not old_user:
+            user = GradeXUser(
+                name='admin',
+                email='admin@example.com',
+                password=1234,
+                role='admin'
+            )
+
+            db.session.add(user)
+            db.session.commit()
+            
+    app.run(debug=True)
