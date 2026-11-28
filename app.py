@@ -761,6 +761,1068 @@ def delete_course(course_id):
     ), 200
 
 
+# ==================================================
+# Examiner Management Helper Functions
+# ==================================================
+
+def examiner_to_dict(user, profile):
+
+    return {
+        'id': user.id,
+        'name': user.name,
+        'email': user.email,
+        'is_blocked': user.is_blocked,
+        'phone': profile.phone if profile else '',
+        'address': profile.address if profile else '',
+        'department': profile.department if profile else '',
+        'past_experience': profile.past_experience if profile else ''
+    }
+
+
+def validate_examiner(data, creating=False):
+
+    if not isinstance(data, dict):
+        return None, 'Invalid request'
+
+    fields = [
+        'name',
+        'email',
+        'phone',
+        'address',
+        'department',
+        'past_experience'
+    ]
+
+    details = {}
+
+    for field in fields:
+
+        value = data.get(field, '')
+
+        if not isinstance(value, str):
+            return None, 'Invalid examiner details'
+
+        details[field] = value.strip()
+
+    details['email'] = details['email'].lower()
+
+    required_fields = [
+        'name',
+        'email',
+        'phone',
+        'address',
+        'department'
+    ]
+
+    for field in required_fields:
+
+        if not details[field]:
+            return None, 'Please fill all required fields'
+
+    if len(details['name']) > 50:
+        return None, 'Name cannot exceed 50 characters'
+
+    if len(details['email']) > 100:
+        return None, 'Email cannot exceed 100 characters'
+
+    if '@' not in details['email']:
+        return None, 'Enter a valid email address'
+
+    if len(details['phone']) != 10 or not details['phone'].isdigit():
+        return None, 'Enter a valid 10-digit phone number'
+
+    if len(details['address']) > 250:
+        return None, 'Address cannot exceed 250 characters'
+
+    if len(details['department']) > 100:
+        return None, 'Department cannot exceed 100 characters'
+
+    password = data.get('password', '')
+
+    if not isinstance(password, str):
+        return None, 'Invalid password'
+
+    if creating and not password.strip():
+        return None, 'Password is required'
+
+    if password and not password.strip():
+        return None, 'Password cannot contain only spaces'
+
+    if len(password) > 128:
+        return None, 'Password cannot exceed 128 characters'
+
+    details['password'] = password
+
+    return details, None
+
+
+# ==================================================
+# 1. View All Examiners
+# ==================================================
+
+@app.get('/api/examiners')
+@admin_required
+def get_examiners():
+
+    examiners = db.session.query(
+        GradeXUser,
+        GradeXStaffProfile
+    ).outerjoin(
+        GradeXStaffProfile,
+        GradeXStaffProfile.user_id == GradeXUser.id
+    ).filter(
+        GradeXUser.role == 'examiner'
+    ).order_by(
+        GradeXUser.id.desc()
+    ).all()
+
+    return jsonify([
+        examiner_to_dict(user, profile)
+        for user, profile in examiners
+    ]), 200
+
+
+# ==================================================
+# 2. Add Examiner
+# ==================================================
+
+@app.post('/api/examiners')
+@admin_required
+def add_examiner():
+
+    data = request.get_json(silent=True)
+
+    details, error = validate_examiner(
+        data,
+        creating=True
+    )
+
+    if error:
+        return jsonify(message=error), 400
+
+    existing_user = GradeXUser.query.filter(
+        db.func.lower(GradeXUser.email) ==
+        details['email']
+    ).first()
+
+    if existing_user:
+
+        return jsonify(
+            message='Email already registered'
+        ), 409
+
+    try:
+
+        # Create examiner login account
+
+        user = GradeXUser(
+            name=details['name'],
+            email=details['email'],
+            password=generate_password_hash(
+                details['password']
+            ),
+            role='examiner',
+            is_blocked=False
+        )
+
+        db.session.add(user)
+
+        db.session.flush()
+
+        # Create examiner staff profile
+
+        profile = GradeXStaffProfile(
+            user_id=user.id,
+            phone=details['phone'],
+            address=details['address'],
+            department=details['department'],
+            past_experience=details['past_experience']
+        )
+
+        db.session.add(profile)
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to create examiner account'
+        ), 409
+
+    return jsonify(
+        message='Examiner created successfully',
+        examiner=examiner_to_dict(user, profile)
+    ), 201
+
+
+# ==================================================
+# 3. Edit Examiner
+# ==================================================
+
+@app.put('/api/examiners/<int:examiner_id>')
+@admin_required
+def update_examiner(examiner_id):
+
+    user = GradeXUser.query.filter_by(
+        id=examiner_id,
+        role='examiner'
+    ).first()
+
+    if not user:
+
+        return jsonify(
+            message='Examiner not found'
+        ), 404
+
+    data = request.get_json(silent=True)
+
+    details, error = validate_examiner(data)
+
+    if error:
+        return jsonify(message=error), 400
+
+    existing_user = GradeXUser.query.filter(
+        db.func.lower(GradeXUser.email) ==
+        details['email'],
+        GradeXUser.id != examiner_id
+    ).first()
+
+    if existing_user:
+
+        return jsonify(
+            message='Email already registered'
+        ), 409
+
+    profile = GradeXStaffProfile.query.filter_by(
+        user_id=examiner_id
+    ).first()
+
+    try:
+
+        user.name = details['name']
+        user.email = details['email']
+
+        # Update password only if a new password is provided
+
+        if details['password']:
+
+            user.password = generate_password_hash(
+                details['password']
+            )
+
+        if not profile:
+
+            profile = GradeXStaffProfile(
+                user_id=examiner_id
+            )
+
+            db.session.add(profile)
+
+        profile.phone = details['phone']
+        profile.address = details['address']
+        profile.department = details['department']
+        profile.past_experience = details['past_experience']
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to update examiner'
+        ), 409
+
+    return jsonify(
+        message='Examiner updated successfully',
+        examiner=examiner_to_dict(user, profile)
+    ), 200
+
+
+# ==================================================
+# 4. Block or Unblock Examiner
+# ==================================================
+
+@app.patch('/api/examiners/<int:examiner_id>/status')
+@admin_required
+def update_examiner_status(examiner_id):
+
+    user = GradeXUser.query.filter_by(
+        id=examiner_id,
+        role='examiner'
+    ).first()
+
+    if not user:
+
+        return jsonify(
+            message='Examiner not found'
+        ), 404
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+
+        return jsonify(
+            message='Invalid request'
+        ), 400
+
+    is_blocked = data.get('is_blocked')
+
+    if type(is_blocked) is not bool:
+
+        return jsonify(
+            message='Invalid examiner status'
+        ), 400
+
+    user.is_blocked = is_blocked
+
+    db.session.commit()
+
+    if user.is_blocked:
+
+        message = 'Examiner blocked successfully'
+
+    else:
+
+        message = 'Examiner unblocked successfully'
+
+    return jsonify(
+        message=message,
+        is_blocked=user.is_blocked
+    ), 200
+
+
+# ==================================================
+# 5. Delete Examiner
+# ==================================================
+
+@app.delete('/api/examiners/<int:examiner_id>')
+@admin_required
+def delete_examiner(examiner_id):
+
+    user = GradeXUser.query.filter_by(
+        id=examiner_id,
+        role='examiner'
+    ).first()
+
+    if not user:
+
+        return jsonify(
+            message='Examiner not found'
+        ), 404
+
+    # Check associated examination records
+
+    existing_exam = GradeXExam.query.filter_by(
+        examiner_id=examiner_id
+    ).first()
+
+    existing_slot = GradeXSlot.query.filter_by(
+        examiner_id=examiner_id
+    ).first()
+
+    existing_booking = GradeXBooking.query.filter_by(
+        assigned_examiner_id=examiner_id
+    ).first()
+
+    existing_evaluation = GradeXEvaluation.query.filter_by(
+        examiner_id=examiner_id
+    ).first()
+
+    if (
+        existing_exam or
+        existing_slot or
+        existing_booking or
+        existing_evaluation
+    ):
+
+        return jsonify(
+            message='Cannot delete examiner with associated records. Block the examiner instead.'
+        ), 409
+
+    try:
+
+        db.session.delete(user)
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to delete examiner'
+        ), 409
+
+    return jsonify(
+        message='Examiner deleted successfully'
+    ), 200
+
+
+# ==================================================
+# Examination Management Helper Functions
+# ==================================================
+
+def exam_to_dict(exam):
+
+    course = db.session.get(
+        GradeXCourse,
+        exam.course_id
+    )
+
+    examiner = db.session.get(
+        GradeXUser,
+        exam.examiner_id
+    )
+
+    return {
+        'id': exam.id,
+        'exam_name': exam.exam_name,
+        'exam_description': exam.exam_description,
+        'exam_type': exam.exam_type,
+        'duration': exam.duration,
+        'max_marks': exam.max_marks,
+
+        'course_id': exam.course_id,
+        'course_name': course.course_name if course else '',
+
+        'examiner_id': exam.examiner_id,
+        'examiner_name': examiner.name if examiner else '',
+
+        'slot_create_start_date':
+            exam.slot_create_start_date.isoformat(),
+
+        'slot_create_end_date':
+            exam.slot_create_end_date.isoformat(),
+
+        'booking_start_time':
+            exam.booking_start_time.isoformat(),
+
+        'booking_end_time':
+            exam.booking_end_time.isoformat(),
+
+        'exam_start_date':
+            exam.exam_start_date.isoformat(),
+
+        'exam_end_date':
+            exam.exam_end_date.isoformat(),
+
+        'slot_open': exam.slot_open,
+        'booking_open': exam.booking_open,
+        'results_published': exam.results_published,
+        'status': exam.status
+    }
+
+
+# ==================================================
+# Examination Validation
+# ==================================================
+
+def validate_examination(data):
+
+    if not isinstance(data, dict):
+
+        return None, 'Invalid request'
+
+    # Validate text fields
+
+    exam_name = data.get('exam_name', '')
+    exam_description = data.get('exam_description', '')
+    exam_type = data.get('exam_type', 'Viva')
+
+    if not all(isinstance(value, str) for value in [
+        exam_name,
+        exam_description,
+        exam_type
+    ]):
+
+        return None, 'Invalid examination details'
+
+    exam_name = exam_name.strip()
+    exam_description = exam_description.strip()
+    exam_type = exam_type.strip()
+
+    if not exam_name or not exam_description or not exam_type:
+
+        return None, 'Please fill all required fields'
+
+    if len(exam_name) > 100:
+
+        return None, 'Exam name cannot exceed 100 characters'
+
+    if len(exam_type) > 50:
+
+        return None, 'Invalid examination type'
+
+    # Validate numerical fields
+
+    duration = data.get('duration')
+    max_marks = data.get('max_marks')
+    course_id = data.get('course_id')
+    examiner_id = data.get('examiner_id')
+
+    if type(duration) is not int or duration <= 0:
+
+        return None, 'Enter a valid examination duration'
+
+    if type(max_marks) is not int or max_marks <= 0:
+
+        return None, 'Enter valid maximum marks'
+
+    if type(course_id) is not int or course_id <= 0:
+
+        return None, 'Please select a course'
+
+    if type(examiner_id) is not int or examiner_id <= 0:
+
+        return None, 'Please select an examiner'
+
+    # Validate selected course
+
+    course = db.session.get(
+        GradeXCourse,
+        course_id
+    )
+
+    if not course:
+
+        return None, 'Course not found'
+
+    if course.status != 'Active':
+
+        return None, 'Please select an active course'
+
+    # Validate selected examiner
+
+    examiner = GradeXUser.query.filter_by(
+        id=examiner_id,
+        role='examiner',
+        is_blocked=False
+    ).first()
+
+    if not examiner:
+
+        return None, 'Please select an active examiner'
+
+    # Convert date and time values
+
+    try:
+
+        slot_create_start_date = datetime.fromisoformat(
+            data['slot_create_start_date']
+        )
+
+        slot_create_end_date = datetime.fromisoformat(
+            data['slot_create_end_date']
+        )
+
+        booking_start_time = datetime.fromisoformat(
+            data['booking_start_time']
+        )
+
+        booking_end_time = datetime.fromisoformat(
+            data['booking_end_time']
+        )
+
+        exam_start_date = datetime.strptime(
+            data['exam_start_date'],
+            '%Y-%m-%d'
+        ).date()
+
+        exam_end_date = datetime.strptime(
+            data['exam_end_date'],
+            '%Y-%m-%d'
+        ).date()
+
+    except (KeyError, ValueError, TypeError):
+
+        return None, 'Enter valid examination dates and times'
+
+    # Use local date and time values consistently
+
+    date_times = [
+        slot_create_start_date,
+        slot_create_end_date,
+        booking_start_time,
+        booking_end_time
+    ]
+
+    if any(value.tzinfo is not None for value in date_times):
+
+        return None, 'Please enter local dates and times'
+
+    # Validate examination dates
+
+    if exam_start_date > exam_end_date:
+
+        return None, 'Exam end date cannot precede start date'
+
+    # Validate slot creation window
+
+    if slot_create_start_date >= slot_create_end_date:
+
+        return None, 'Invalid slot creation window'
+
+    # Validate booking window
+
+    if booking_start_time >= booking_end_time:
+
+        return None, 'Invalid booking window'
+
+    # Slot creation must finish before booking begins
+
+    if slot_create_end_date > booking_start_time:
+
+        return None, 'Booking must begin after slot creation ends'
+
+    # Booking must finish before examination begins
+
+    exam_start_datetime = datetime.combine(
+        exam_start_date,
+        datetime.min.time()
+    )
+
+    if booking_end_time > exam_start_datetime:
+
+        return None, 'Booking must close before the examination begins'
+
+    return {
+
+        'exam_name': exam_name,
+        'exam_description': exam_description,
+        'exam_type': exam_type,
+        'duration': duration,
+        'max_marks': max_marks,
+
+        'course_id': course_id,
+        'examiner_id': examiner_id,
+
+        'slot_create_start_date': slot_create_start_date,
+        'slot_create_end_date': slot_create_end_date,
+
+        'booking_start_time': booking_start_time,
+        'booking_end_time': booking_end_time,
+
+        'exam_start_date': exam_start_date,
+        'exam_end_date': exam_end_date
+
+    }, None
+
+
+# ==================================================
+# 1. View All Examinations
+# ==================================================
+
+@app.get('/api/examinations')
+@admin_required
+def get_examinations():
+
+    examinations = GradeXExam.query.order_by(
+        GradeXExam.id.desc()
+    ).all()
+
+    return jsonify([
+        exam_to_dict(exam)
+        for exam in examinations
+    ]), 200
+
+
+# ==================================================
+# 2. Create Examination
+# ==================================================
+
+@app.post('/api/examinations')
+@admin_required
+def add_examination():
+
+    data = request.get_json(silent=True)
+
+    exam_data, error = validate_examination(data)
+
+    if error:
+
+        return jsonify(message=error), 400
+
+    # Create examination with default permissions
+
+    exam = GradeXExam(
+
+        **exam_data,
+
+        slot_open=False,
+        booking_open=False,
+        results_published=False,
+        status='Draft'
+
+    )
+
+    db.session.add(exam)
+
+    try:
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to create examination'
+        ), 409
+
+    return jsonify(
+
+        message='Examination created successfully',
+
+        examination=exam_to_dict(exam)
+
+    ), 201
+
+
+# ==================================================
+# 3. Update Examination
+# ==================================================
+
+@app.put('/api/examinations/<int:exam_id>')
+@admin_required
+def update_examination(exam_id):
+
+    exam = db.session.get(
+        GradeXExam,
+        exam_id
+    )
+
+    if not exam:
+
+        return jsonify(
+            message='Examination not found'
+        ), 404
+
+    if exam.results_published:
+
+        return jsonify(
+            message='Cannot edit examination after results are published'
+        ), 409
+
+    if exam.slot_open or exam.booking_open:
+
+        return jsonify(
+            message='Close slot creation and booking before editing'
+        ), 409
+
+    # Prevent changes after slots have been created
+
+    existing_slot = GradeXSlot.query.filter_by(
+        exam_id=exam_id
+    ).first()
+
+    if existing_slot:
+
+        return jsonify(
+            message='Cannot edit examination details after slots are created'
+        ), 409
+
+    data = request.get_json(silent=True)
+
+    exam_data, error = validate_examination(data)
+
+    if error:
+
+        return jsonify(message=error), 400
+
+    # Protect existing rubric marks
+
+    existing_question = GradeXQuestion.query.filter_by(
+        exam_id=exam_id
+    ).first()
+
+    if existing_question and exam.max_marks != exam_data['max_marks']:
+
+        return jsonify(
+            message='Cannot change maximum marks while rubric questions exist'
+        ), 409
+
+    # Update examination details
+
+    for field, value in exam_data.items():
+
+        setattr(exam, field, value)
+
+    try:
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to update examination'
+        ), 409
+
+    return jsonify(
+
+        message='Examination updated successfully',
+
+        examination=exam_to_dict(exam)
+
+    ), 200
+
+
+# ==================================================
+# 4. Manage Examination Controls
+# ==================================================
+
+@app.patch('/api/examinations/<int:exam_id>/controls')
+@admin_required
+def update_examination_controls(exam_id):
+
+    exam = db.session.get(
+        GradeXExam,
+        exam_id
+    )
+
+    if not exam:
+
+        return jsonify(
+            message='Examination not found'
+        ), 404
+
+    if exam.results_published:
+
+        return jsonify(
+            message='Examination results are already published'
+        ), 409
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict) or not data:
+
+        return jsonify(
+            message='Invalid request'
+        ), 400
+
+    allowed_fields = [
+        'slot_open',
+        'booking_open'
+    ]
+
+    for field, value in data.items():
+
+        if field not in allowed_fields:
+
+            return jsonify(
+                message='Invalid examination control'
+            ), 400
+
+        if type(value) is not bool:
+
+            return jsonify(
+                message='Control values must be true or false'
+            ), 400
+
+    slot_open = data.get(
+        'slot_open',
+        exam.slot_open
+    )
+
+    booking_open = data.get(
+        'booking_open',
+        exam.booking_open
+    )
+
+    # Local examination scheduling time
+
+    now = datetime.now(
+        timezone(timedelta(hours=5, minutes=30))
+    ).replace(tzinfo=None)
+
+    # Both operations cannot be open simultaneously
+
+    if slot_open and booking_open:
+
+        return jsonify(
+            message='Close slot creation before opening booking'
+        ), 409
+
+    # Validate slot creation period
+
+    if slot_open and not exam.slot_open:
+
+        if not (
+            exam.slot_create_start_date <= now
+            < exam.slot_create_end_date
+        ):
+
+            return jsonify(
+                message='Slot creation window is not currently active'
+            ), 409
+
+        course = db.session.get(
+            GradeXCourse,
+            exam.course_id
+        )
+
+        examiner = db.session.get(
+            GradeXUser,
+            exam.examiner_id
+        )
+
+        if not course or course.status != 'Active':
+
+            return jsonify(
+                message='Examination course is inactive'
+            ), 409
+
+        if not examiner or examiner.is_blocked:
+
+            return jsonify(
+                message='Assigned examiner is unavailable'
+            ), 409
+
+    # Validate booking period
+
+    if booking_open and not exam.booking_open:
+
+        if not (
+            exam.booking_start_time <= now
+            < exam.booking_end_time
+        ):
+
+            return jsonify(
+                message='Booking window is not currently active'
+            ), 409
+
+        course = db.session.get(
+            GradeXCourse,
+            exam.course_id
+        )
+
+        examiner = db.session.get(
+            GradeXUser,
+            exam.examiner_id
+        )
+
+        if not course or course.status != 'Active':
+
+            return jsonify(
+                message='Examination course is inactive'
+            ), 409
+
+        if not examiner or examiner.is_blocked:
+
+            return jsonify(
+                message='Assigned examiner is unavailable'
+            ), 409
+
+        available_slot = GradeXSlot.query.filter_by(
+            exam_id=exam_id,
+            status='Available'
+        ).first()
+
+        if not available_slot:
+
+            return jsonify(
+                message='Create available slots before opening booking'
+            ), 409
+
+    # Update permissions
+
+    exam.slot_open = slot_open
+    exam.booking_open = booking_open
+
+    if slot_open or booking_open:
+
+        exam.status = 'Active'
+
+    try:
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to update examination controls'
+        ), 409
+
+    return jsonify(
+
+        message='Examination controls updated successfully',
+
+        examination=exam_to_dict(exam)
+
+    ), 200
+
+
+# ==================================================
+# 5. Delete Examination
+# ==================================================
+
+@app.delete('/api/examinations/<int:exam_id>')
+@admin_required
+def delete_examination(exam_id):
+
+    exam = db.session.get(
+        GradeXExam,
+        exam_id
+    )
+
+    if not exam:
+
+        return jsonify(
+            message='Examination not found'
+        ), 404
+
+    if exam.results_published:
+
+        return jsonify(
+            message='Cannot delete examination with published results'
+        ), 409
+
+    if exam.slot_open or exam.booking_open:
+
+        return jsonify(
+            message='Close examination controls before deleting'
+        ), 409
+
+    existing_slot = GradeXSlot.query.filter_by(
+        exam_id=exam_id
+    ).first()
+
+    existing_question = GradeXQuestion.query.filter_by(
+        exam_id=exam_id
+    ).first()
+
+    if existing_slot or existing_question:
+
+        return jsonify(
+            message='Cannot delete examination with associated slots or rubric questions'
+        ), 409
+
+    try:
+
+        db.session.delete(exam)
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to delete examination'
+        ), 409
+
+    return jsonify(
+        message='Examination deleted successfully'
+    ), 200
+
+
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():

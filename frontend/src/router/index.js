@@ -3,8 +3,11 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import Login from '../views/Login.vue'
 import Register from '../views/Register.vue'
+
 import AdminDashboard from '../views/admin/Dashboard.vue'
 import AdminCourses from '../views/admin/Courses.vue'
+import AdminExaminers from '../views/admin/Examiners.vue'
+import AdminExaminations from '../views/admin/Examinations.vue'
 
 const routes = [
 
@@ -38,6 +41,26 @@ const routes = [
             requiresAuth: true,
             role: 'admin'
         }
+    },
+
+    {
+        path: '/admin/examiners',
+        name: 'AdminExaminers',
+        component: AdminExaminers,
+        meta: {
+            requiresAuth: true,
+            role: 'admin'
+        }
+    },
+
+    {
+        path: '/admin/examinations',
+        name: 'AdminExaminations',
+        component: AdminExaminations,
+        meta: {
+            requiresAuth: true,
+            role: 'admin'
+        }
     }
 
 ]
@@ -54,15 +77,11 @@ router.beforeEach((to, from) => {
     const token = sessionStorage.getItem('token')
     const role = sessionStorage.getItem('role')
 
-    // Check whether login is required
-
     if (to.meta.requiresAuth && !token) {
 
         return '/'
 
     }
-
-    // Check whether the user has the required role
 
     if (to.meta.role && to.meta.role !== role) {
 
