@@ -12,10 +12,8 @@ from flask_jwt_extended import (
     get_jwt_identity,
     get_jwt
 )
-from werkzeug.security import (
-    generate_password_hash,
-    check_password_hash
-)
+
+from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import timedelta
 import os
 
@@ -97,7 +95,6 @@ class GradeXUserProfile(db.Model):
         unique=True
     )
 
-
 # 3. Examiner Profile Model
 
 class GradeXStaffProfile(db.Model):
@@ -135,7 +132,6 @@ class GradeXCourse(db.Model):
             name='positive_course_duration'
         ),
     )
-
 
 # 5. Examination Model
 
@@ -294,8 +290,7 @@ class GradeXBooking(db.Model):
         ),
     )
 
-
-# 9. Mark Model
+    # 9. Mark Model
 
 class GradeXMark(db.Model):
     __tablename__ = 'gradex_mark'
@@ -417,25 +412,85 @@ class GradeXAlert(db.Model):
     )
 
 
+# Login API
+@app.post('/api/login')
+def login():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(message='Invalid request'), 400
+
+    email = data.get('email')
+    password = data.get('password')
+    if not isinstance(email, str) or not isinstance(password, str) or not email.strip() or not password:
+        return jsonify(message='Email and password are required'), 400
+
+    user = GradeXUser.query.filter_by(email=email.strip()).first()
+    if not user or not check_password_hash(user.password, password):
+        return jsonify(message='Invalid email or password'), 401
+    if user.is_blocked:
+        return jsonify(message='Account is blocked'), 403
+
+    token = create_access_token(identity=str(user.id))
+    return jsonify(message='Login successful', token=token, role=user.role), 200
+
+# Admin Dashboard API
+@app.get('/api/admin/dashboard')
+@jwt_required()
+def admin_dashboard():
+    try:
+        user_id = int(get_jwt_identity())
+    except (TypeError, ValueError):
+        return jsonify(message='Invalid user identity'), 401
+
+    user = db.session.get(GradeXUser, user_id)
+    if not user or user.is_blocked or user.role != 'admin':
+        return jsonify(message='Admin access required'), 403
+
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    return jsonify(
+        total_courses=GradeXCourse.query.count(),
+        total_examinations=GradeXExam.query.count(),
+        total_students=GradeXUser.query.filter_by(role='student').count(),
+        total_examiners=GradeXUser.query.filter_by(role='examiner').count(),
+        total_slots=GradeXSlot.query.count(),
+        total_bookings=GradeXBooking.query.count(),
+        upcoming_examinations=GradeXExam.query.filter(GradeXExam.exam_start_date > today, GradeXExam.status != 'Completed').count(),
+        ongoing_examinations=GradeXExam.query.filter(
+            GradeXExam.exam_start_date <= today,
+            GradeXExam.exam_end_date >= today,
+            GradeXExam.status != 'Completed'
+        ).count(),
+        completed_examinations=GradeXExam.query.filter_by(status='Completed').count(),
+        pending_evaluations=GradeXBooking.query.filter_by(status='Completed').filter(
+            ~GradeXBooking.id.in_(db.select(GradeXEvaluation.booking_id))
+        ).count()
+    ), 200
 
 
+# Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
         db.create_all()
-
-        old_user = GradeXUser.query.filter_by(
-            email='admin@example.com'
-        ).first()
+        old_user = GradeXUser.query.filter_by(email='admin@example.com').first()
 
         if not old_user:
             user = GradeXUser(
                 name='admin',
                 email='admin@example.com',
-                password=1234,
+                password=generate_password_hash(os.environ['GRADEX_ADMIN_PASSWORD']),
                 role='admin'
             )
-
             db.session.add(user)
             db.session.commit()
-            
+            print('Admin account created successfully!')
+        elif old_user.role == 'admin' and str(old_user.password) == '1234':
+            old_user.password = generate_password_hash(str(old_user.password))
+            db.session.commit()
+            print('Admin password updated successfully!')
+        else:
+            print('Admin account already exists!')
+
+        print('GradeX database initialized successfully!')
+        print('Total tables:', len(db.metadata.tables))
+
     app.run(debug=True)
