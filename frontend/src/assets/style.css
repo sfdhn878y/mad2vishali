@@ -1,0 +1,158 @@
+/* ==============================
+   GradeX Global Theme
+   ============================== */
+
+:root {
+    --gradex-primary: #142c4c;
+    --gradex-secondary: #1c3759;
+    --gradex-accent: #2563eb;
+    --gradex-background: #f3f5f9;
+    --gradex-white: #ffffff;
+    --gradex-text: #1f2937;
+    --gradex-muted: #6b7280;
+    --gradex-success: #198754;
+    --gradex-warning: #ffc107;
+    --gradex-danger: #dc3545;
+}
+
+/* Global Styles */
+
+body {
+    margin: 0;
+    font-family: Arial, Helvetica, sans-serif;
+    background-color: var(--gradex-background);
+    color: var(--gradex-text);
+}
+
+#app {
+    min-height: 100vh;
+}
+
+/* GradeX Branding */
+
+.gradex-brand {
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+/* Navbar */
+
+.gradex-navbar {
+    background-color: var(--gradex-primary);
+    color: var(--gradex-white);
+}
+
+/* Sidebar */
+
+.gradex-sidebar {
+    background-color: var(--gradex-secondary);
+    color: var(--gradex-white);
+    min-height: 100vh;
+    width: 240px;
+}
+
+.gradex-sidebar .nav-link {
+    color: #dbe4ef;
+    padding: 12px 18px;
+    border-radius: 6px;
+    margin: 4px 8px;
+    transition: background-color 0.2s ease;
+}
+
+.gradex-sidebar .nav-link:hover,
+.gradex-sidebar .nav-link.router-link-active {
+    background-color: #365b87;
+    color: var(--gradex-white);
+}
+
+/* Main Content */
+
+.gradex-content {
+    padding: 24px;
+    flex: 1;
+    min-width: 0;
+}
+
+/* Page Heading */
+
+.gradex-page-title {
+    font-size: 26px;
+    font-weight: 600;
+    color: var(--gradex-primary);
+    margin-bottom: 20px;
+}
+
+/* Cards */
+
+.gradex-card {
+    background-color: var(--gradex-white);
+    border: none;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.06);
+}
+
+/* Primary Button */
+
+.btn-gradex {
+    background-color: var(--gradex-primary);
+    border-color: var(--gradex-primary);
+    color: var(--gradex-white);
+}
+
+.btn-gradex:hover,
+.btn-gradex:focus {
+    background-color: var(--gradex-secondary);
+    border-color: var(--gradex-secondary);
+    color: var(--gradex-white);
+}
+
+/* Authentication Pages */
+
+.gradex-auth-page {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+
+.gradex-auth-card {
+    width: 100%;
+    max-width: 450px;
+    padding: 32px;
+}
+
+/* Tables */
+
+.gradex-table th {
+    background-color: var(--gradex-primary);
+    color: var(--gradex-white);
+    font-weight: 500;
+}
+
+.gradex-table td {
+    vertical-align: middle;
+}
+
+/* Responsive Layout */
+
+@media (max-width: 768px) {
+
+    .gradex-sidebar {
+        width: 100%;
+        min-height: auto;
+    }
+
+    .gradex-content {
+        padding: 16px;
+    }
+
+    .gradex-page-title {
+        font-size: 22px;
+    }
+
+    .gradex-auth-card {
+        padding: 20px;
+    }
+}

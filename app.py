@@ -1,27 +1,54 @@
-from flask import Flask
+from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
-
-
-
-
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
-
 from datetime import datetime, timezone
 import sqlite3
+from flask_cors import CORS
+from flask_jwt_extended import (
+    JWTManager,
+    create_access_token,
+    jwt_required,
+    get_jwt_identity,
+    get_jwt
+)
+from werkzeug.security import (
+    generate_password_hash,
+    check_password_hash
+)
+from datetime import timedelta
+import os
 
-# Application configuration
-
+# Flask application
 app = Flask(__name__)
 
+# Database configuration
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///gradex.db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.config['SECRET_KEY'] = 'gradex-development-secret'
 
+# JWT configuration
+app.config['JWT_SECRET_KEY'] = os.environ['JWT_SECRET_KEY']
+app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(hours=8)
+app.config['JWT_TOKEN_LOCATION'] = ['headers']
+
+# Initialize database
 db = SQLAlchemy(app)
 
+# Initialize JWT
+jwt = JWTManager(app)
 
-# Enable SQLite foreign key constraints
+# Configure CORS
+CORS(
+    app,
+    resources={
+        r"/api/*": {
+            "origins": [
+                "http://localhost:5173",
+                "http://127.0.0.1:5173"
+            ]
+        }
+    }
+)
 
 @event.listens_for(Engine, "connect")
 def enable_foreign_keys(connection, connection_record):
@@ -30,10 +57,8 @@ def enable_foreign_keys(connection, connection_record):
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
-
 def current_time():
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
 
 # 1. User Model
 
