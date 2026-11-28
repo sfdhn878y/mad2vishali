@@ -5,6 +5,8 @@ from sqlalchemy.engine import Engine
 from datetime import datetime, timezone
 import sqlite3
 from flask_cors import CORS
+from functools import wraps
+from sqlalchemy.exc import IntegrityError
 from flask_jwt_extended import (
     JWTManager,
     create_access_token,
@@ -464,6 +466,298 @@ def admin_dashboard():
         pending_evaluations=GradeXBooking.query.filter_by(status='Completed').filter(
             ~GradeXBooking.id.in_(db.select(GradeXEvaluation.booking_id))
         ).count()
+    ), 200
+
+
+# ==================================================
+# Admin Authorization
+# ==================================================
+
+def admin_required(function):
+
+    @wraps(function)
+    @jwt_required()
+    def wrapper(*args, **kwargs):
+
+        try:
+            user_id = int(get_jwt_identity())
+        except (TypeError, ValueError):
+            return jsonify(message='Invalid user identity'), 401
+
+        user = db.session.get(GradeXUser, user_id)
+
+        if not user or user.is_blocked or user.role != 'admin':
+
+            return jsonify(
+                message='Admin access required'
+            ), 403
+
+        return function(*args, **kwargs)
+
+    return wrapper
+
+
+# ==================================================
+# Course Helper Functions
+# ==================================================
+
+def course_to_dict(course):
+
+    return {
+        'id': course.id,
+        'course_code': course.course_code,
+        'course_name': course.course_name,
+        'course_description': course.course_description,
+        'course_duration': course.course_duration,
+        'status': course.status
+    }
+
+
+def validate_course(data):
+
+    if not isinstance(data, dict):
+        return None, 'Invalid request'
+
+    course_code = data.get('course_code', '')
+    course_name = data.get('course_name', '')
+    course_description = data.get('course_description', '')
+    course_duration = data.get('course_duration')
+    status = data.get('status', 'Active')
+
+    # Validate text fields
+
+    if not all(isinstance(value, str) for value in [
+        course_code,
+        course_name,
+        course_description,
+        status
+    ]):
+        return None, 'Invalid course details'
+
+    course_code = course_code.strip().upper()
+    course_name = course_name.strip()
+    course_description = course_description.strip()
+
+    if not course_code or not course_name or not course_description:
+
+        return None, 'Please fill all required fields'
+
+    if len(course_code) > 50:
+
+        return None, 'Course code cannot exceed 50 characters'
+
+    if len(course_name) > 100:
+
+        return None, 'Course name cannot exceed 100 characters'
+
+    # Validate duration
+
+    if type(course_duration) is not int or course_duration < 1:
+
+        return None, 'Enter a valid course duration'
+
+    # Validate status
+
+    if status not in ['Active', 'Inactive']:
+
+        return None, 'Invalid course status'
+
+    return {
+        'course_code': course_code,
+        'course_name': course_name,
+        'course_description': course_description,
+        'course_duration': course_duration,
+        'status': status
+    }, None
+
+
+# ==================================================
+# 1. View All Courses
+# ==================================================
+
+@app.get('/api/courses')
+@admin_required
+def get_courses():
+
+    courses = GradeXCourse.query.order_by(
+        GradeXCourse.id.desc()
+    ).all()
+
+    return jsonify([
+        course_to_dict(course)
+        for course in courses
+    ]), 200
+
+
+# ==================================================
+# 2. Add Course
+# ==================================================
+
+@app.post('/api/courses')
+@admin_required
+def add_course():
+
+    data = request.get_json(silent=True)
+
+    course_data, error = validate_course(data)
+
+    if error:
+
+        return jsonify(message=error), 400
+
+    # Check duplicate course code
+
+    existing_course = GradeXCourse.query.filter(
+        db.func.upper(GradeXCourse.course_code) ==
+        course_data['course_code']
+    ).first()
+
+    if existing_course:
+
+        return jsonify(
+            message='Course code already exists'
+        ), 409
+
+    # Create course
+
+    course = GradeXCourse(**course_data)
+
+    db.session.add(course)
+
+    try:
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to save course'
+        ), 409
+
+    return jsonify(
+        message='Course added successfully',
+        course=course_to_dict(course)
+    ), 201
+
+
+# ==================================================
+# 3. Edit Course
+# ==================================================
+
+@app.put('/api/courses/<int:course_id>')
+@admin_required
+def update_course(course_id):
+
+    course = db.session.get(
+        GradeXCourse,
+        course_id
+    )
+
+    if not course:
+
+        return jsonify(
+            message='Course not found'
+        ), 404
+
+    data = request.get_json(silent=True)
+
+    course_data, error = validate_course(data)
+
+    if error:
+
+        return jsonify(message=error), 400
+
+    # Check duplicate course code
+
+    existing_course = GradeXCourse.query.filter(
+        db.func.upper(GradeXCourse.course_code) ==
+        course_data['course_code'],
+        GradeXCourse.id != course_id
+    ).first()
+
+    if existing_course:
+
+        return jsonify(
+            message='Course code already exists'
+        ), 409
+
+    # Update course details
+
+    course.course_code = course_data['course_code']
+    course.course_name = course_data['course_name']
+    course.course_description = course_data['course_description']
+    course.course_duration = course_data['course_duration']
+    course.status = course_data['status']
+
+    try:
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to update course'
+        ), 409
+
+    return jsonify(
+        message='Course updated successfully',
+        course=course_to_dict(course)
+    ), 200
+
+
+# ==================================================
+# 4. Delete Course
+# ==================================================
+
+@app.delete('/api/courses/<int:course_id>')
+@admin_required
+def delete_course(course_id):
+
+    course = db.session.get(
+        GradeXCourse,
+        course_id
+    )
+
+    if not course:
+
+        return jsonify(
+            message='Course not found'
+        ), 404
+
+    # Prevent deletion if examinations exist
+
+    existing_exam = GradeXExam.query.filter_by(
+        course_id=course_id
+    ).first()
+
+    if existing_exam:
+
+        return jsonify(
+            message='Cannot delete a course with associated examinations'
+        ), 409
+
+    # Delete course
+
+    db.session.delete(course)
+
+    try:
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to delete course'
+        ), 409
+
+    return jsonify(
+        message='Course deleted successfully'
     ), 200
 
 
