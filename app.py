@@ -1685,6 +1685,19 @@ def update_examination_controls(exam_id):
     # Validate booking period
 
     if booking_open and not exam.booking_open:
+        total_marks, total_weightage = get_rubric_totals(exam.id)
+
+        if total_marks != exam.max_marks:
+
+            return jsonify(
+                message='Complete rubric marks before opening booking'
+            ), 409
+
+        if total_weightage != 100:
+
+            return jsonify(
+                message='Rubric weightage must total 100% before opening booking'
+            ), 409
 
         if not (
             exam.booking_start_time <= now
@@ -1821,6 +1834,545 @@ def delete_examination(exam_id):
         message='Examination deleted successfully'
     ), 200
 
+
+# ==================================================
+# Rubric Management Helper Functions
+# ==================================================
+
+def rubric_to_dict(question):
+
+    return {
+        'id': question.id,
+        'question': question.question,
+        'description': question.description,
+        'marks': question.marks,
+        'weightage': question.weightage,
+        'exam_id': question.exam_id
+    }
+
+
+# ==================================================
+# Validate Rubric Details
+# ==================================================
+
+def validate_rubric(data):
+
+    if not isinstance(data, dict):
+
+        return None, 'Invalid request'
+
+    question = data.get('question', '')
+    description = data.get('description', '')
+    marks = data.get('marks')
+    weightage = data.get('weightage', 0)
+
+    # Validate question and description
+
+    if not isinstance(question, str):
+
+        return None, 'Invalid question'
+
+    if not isinstance(description, str):
+
+        return None, 'Invalid description'
+
+    question = question.strip()
+    description = description.strip()
+
+    if not question:
+
+        return None, 'Question is required'
+
+    # Validate maximum marks
+
+    if type(marks) is not int or marks <= 0:
+
+        return None, 'Marks must be a positive integer'
+
+    # Validate weightage
+
+    if type(weightage) is not int:
+
+        return None, 'Weightage must be an integer'
+
+    if weightage < 0 or weightage > 100:
+
+        return None, 'Weightage must be between 0 and 100'
+
+    return {
+
+        'question': question,
+        'description': description,
+        'marks': marks,
+        'weightage': weightage
+
+    }, None
+
+
+# ==================================================
+# Calculate Total Rubric Marks and Weightage
+# ==================================================
+
+def get_rubric_totals(exam_id, exclude_id=None):
+
+    query = GradeXQuestion.query.filter_by(
+        exam_id=exam_id
+    )
+
+    # Exclude current question during editing
+
+    if exclude_id is not None:
+
+        query = query.filter(
+            GradeXQuestion.id != exclude_id
+        )
+
+    questions = query.all()
+
+    total_marks = sum(
+        question.marks
+        for question in questions
+    )
+
+    total_weightage = sum(
+        question.weightage
+        for question in questions
+    )
+
+    return total_marks, total_weightage
+
+
+# ==================================================
+# Check Whether Rubric Can Be Modified
+# ==================================================
+
+def check_rubric_modification(exam):
+
+    if exam.results_published:
+
+        return 'Cannot modify rubric after results are published'
+
+    if exam.status == 'Completed':
+
+        return 'Cannot modify rubric of a completed examination'
+
+    if exam.booking_open:
+
+        return 'Close student booking before modifying the rubric'
+
+    # Check existing bookings
+
+    existing_booking = GradeXBooking.query.join(
+
+        GradeXSlot,
+
+        GradeXBooking.slot_id == GradeXSlot.id
+
+    ).filter(
+
+        GradeXSlot.exam_id == exam.id
+
+    ).first()
+
+    if existing_booking:
+
+        return 'Cannot modify rubric after student bookings exist'
+
+    # Protect previously awarded marks
+
+    existing_mark = GradeXMark.query.join(
+
+        GradeXQuestion,
+
+        GradeXMark.question_id == GradeXQuestion.id
+
+    ).filter(
+
+        GradeXQuestion.exam_id == exam.id
+
+    ).first()
+
+    if existing_mark:
+
+        return 'Cannot modify rubric after evaluation has started'
+
+    return None
+
+
+# ==================================================
+# 1. View Examination Rubric
+# ==================================================
+
+@app.get('/api/examinations/<int:exam_id>/rubrics')
+@admin_required
+def get_rubrics(exam_id):
+
+    exam = db.session.get(
+        GradeXExam,
+        exam_id
+    )
+
+    if not exam:
+
+        return jsonify(
+            message='Examination not found'
+        ), 404
+
+    questions = GradeXQuestion.query.filter_by(
+
+        exam_id=exam_id
+
+    ).order_by(
+
+        GradeXQuestion.id.asc()
+
+    ).all()
+
+    total_marks = sum(
+        question.marks
+        for question in questions
+    )
+
+    total_weightage = sum(
+        question.weightage
+        for question in questions
+    )
+
+    modification_error = check_rubric_modification(exam)
+
+    return jsonify({
+
+        'exam_id': exam.id,
+
+        'exam_name': exam.exam_name,
+
+        'max_marks': exam.max_marks,
+
+        'total_questions': len(questions),
+
+        'total_marks': total_marks,
+
+        'remaining_marks':
+            exam.max_marks - total_marks,
+
+        'total_weightage': total_weightage,
+
+        'remaining_weightage':
+            100 - total_weightage,
+
+        'rubric_complete': (
+            total_marks == exam.max_marks
+            and total_weightage == 100
+        ),
+
+        'can_modify': modification_error is None,
+
+        'modification_message': modification_error,
+
+        'questions': [
+            rubric_to_dict(question)
+            for question in questions
+        ]
+
+    }), 200
+
+
+# ==================================================
+# 2. Add Rubric Question
+# ==================================================
+
+@app.post('/api/examinations/<int:exam_id>/rubrics')
+@admin_required
+def add_rubric(exam_id):
+
+    exam = db.session.get(
+        GradeXExam,
+        exam_id
+    )
+
+    if not exam:
+
+        return jsonify(
+            message='Examination not found'
+        ), 404
+
+    modification_error = check_rubric_modification(exam)
+
+    if modification_error:
+
+        return jsonify(
+            message=modification_error
+        ), 409
+
+    data = request.get_json(silent=True)
+
+    rubric_data, error = validate_rubric(data)
+
+    if error:
+
+        return jsonify(message=error), 400
+
+    # Check duplicate question
+
+    existing_question = GradeXQuestion.query.filter(
+
+        GradeXQuestion.exam_id == exam_id,
+
+        db.func.lower(GradeXQuestion.question) ==
+        rubric_data['question'].lower()
+
+    ).first()
+
+    if existing_question:
+
+        return jsonify(
+            message='Question already exists in this examination'
+        ), 409
+
+    # Calculate current totals
+
+    total_marks, total_weightage = get_rubric_totals(
+        exam_id
+    )
+
+    # Prevent exceeding maximum marks
+
+    if total_marks + rubric_data['marks'] > exam.max_marks:
+
+        return jsonify(
+
+            message='Total rubric marks cannot exceed examination maximum marks',
+
+            remaining_marks=exam.max_marks - total_marks
+
+        ), 400
+
+    # Prevent exceeding 100% weightage
+
+    if total_weightage + rubric_data['weightage'] > 100:
+
+        return jsonify(
+
+            message='Total rubric weightage cannot exceed 100%',
+
+            remaining_weightage=100 - total_weightage
+
+        ), 400
+
+    # Create question
+
+    question = GradeXQuestion(
+
+        **rubric_data,
+
+        exam_id=exam_id
+
+    )
+
+    db.session.add(question)
+
+    try:
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to add rubric question'
+        ), 409
+
+    return jsonify(
+
+        message='Rubric question added successfully',
+
+        question=rubric_to_dict(question)
+
+    ), 201
+
+
+# ==================================================
+# 3. Update Rubric Question
+# ==================================================
+
+@app.put('/api/rubrics/<int:question_id>')
+@admin_required
+def update_rubric(question_id):
+
+    question = db.session.get(
+        GradeXQuestion,
+        question_id
+    )
+
+    if not question:
+
+        return jsonify(
+            message='Rubric question not found'
+        ), 404
+
+    exam = db.session.get(
+        GradeXExam,
+        question.exam_id
+    )
+
+    if not exam:
+
+        return jsonify(
+            message='Examination not found'
+        ), 404
+
+    modification_error = check_rubric_modification(exam)
+
+    if modification_error:
+
+        return jsonify(
+            message=modification_error
+        ), 409
+
+    data = request.get_json(silent=True)
+
+    rubric_data, error = validate_rubric(data)
+
+    if error:
+
+        return jsonify(message=error), 400
+
+    # Check duplicate question
+
+    existing_question = GradeXQuestion.query.filter(
+
+        GradeXQuestion.exam_id == exam.id,
+
+        GradeXQuestion.id != question_id,
+
+        db.func.lower(GradeXQuestion.question) ==
+        rubric_data['question'].lower()
+
+    ).first()
+
+    if existing_question:
+
+        return jsonify(
+            message='Question already exists in this examination'
+        ), 409
+
+    # Calculate totals excluding current question
+
+    total_marks, total_weightage = get_rubric_totals(
+
+        exam.id,
+
+        exclude_id=question_id
+
+    )
+
+    if total_marks + rubric_data['marks'] > exam.max_marks:
+
+        return jsonify(
+
+            message='Total rubric marks cannot exceed examination maximum marks',
+
+            remaining_marks=exam.max_marks - total_marks
+
+        ), 400
+
+    if total_weightage + rubric_data['weightage'] > 100:
+
+        return jsonify(
+
+            message='Total rubric weightage cannot exceed 100%',
+
+            remaining_weightage=100 - total_weightage
+
+        ), 400
+
+    # Update question details
+
+    question.question = rubric_data['question']
+
+    question.description = rubric_data['description']
+
+    question.marks = rubric_data['marks']
+
+    question.weightage = rubric_data['weightage']
+
+    try:
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to update rubric question'
+        ), 409
+
+    return jsonify(
+
+        message='Rubric question updated successfully',
+
+        question=rubric_to_dict(question)
+
+    ), 200
+
+
+# ==================================================
+# 4. Delete Rubric Question
+# ==================================================
+
+@app.delete('/api/rubrics/<int:question_id>')
+@admin_required
+def delete_rubric(question_id):
+
+    question = db.session.get(
+        GradeXQuestion,
+        question_id
+    )
+
+    if not question:
+
+        return jsonify(
+            message='Rubric question not found'
+        ), 404
+
+    exam = db.session.get(
+        GradeXExam,
+        question.exam_id
+    )
+
+    if not exam:
+
+        return jsonify(
+            message='Examination not found'
+        ), 404
+
+    modification_error = check_rubric_modification(exam)
+
+    if modification_error:
+
+        return jsonify(
+            message=modification_error
+        ), 409
+
+    try:
+
+        db.session.delete(question)
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to delete rubric question'
+        ), 409
+
+    return jsonify(
+        message='Rubric question deleted successfully'
+    ), 200
 
 
 # Database and Admin Initialization
