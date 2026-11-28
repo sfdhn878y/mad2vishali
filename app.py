@@ -426,7 +426,7 @@ def login():
     if not isinstance(email, str) or not isinstance(password, str) or not email.strip() or not password:
         return jsonify(message='Email and password are required'), 400
 
-    user = GradeXUser.query.filter_by(email=email.strip()).first()
+    user = GradeXUser.query.filter(db.func.lower(GradeXUser.email) ==email.strip().lower()).first()
     if not user or not check_password_hash(user.password, password):
         return jsonify(message='Invalid email or password'), 401
     if user.is_blocked:
@@ -2373,6 +2373,186 @@ def delete_rubric(question_id):
     return jsonify(
         message='Rubric question deleted successfully'
     ), 200
+
+
+# ==================================================
+# Student Registration API
+# ==================================================
+
+@app.post('/api/register')
+def register():
+
+    data = request.get_json(silent=True)
+
+    # Validate request
+
+    if not isinstance(data, dict):
+
+        return jsonify(
+            message='Invalid request'
+        ), 400
+
+    # Retrieve registration details
+
+    name = data.get('name', '')
+    email = data.get('email', '')
+    phone = data.get('phone', '')
+    address = data.get('address', '')
+    password = data.get('password', '')
+
+    # Validate data types
+
+    if not all(isinstance(value, str) for value in [
+        name,
+        email,
+        phone,
+        address,
+        password
+    ]):
+
+        return jsonify(
+            message='Invalid registration details'
+        ), 400
+
+    # Remove unnecessary spaces
+
+    name = name.strip()
+    email = email.strip().lower()
+    phone = phone.strip()
+    address = address.strip()
+
+    # Validate required fields
+
+    if not name or not email or not phone or not address or not password.strip():
+
+        return jsonify(
+            message='Please fill all required fields'
+        ), 400
+
+    # Validate name
+
+    if len(name) > 50:
+
+        return jsonify(
+            message='Name cannot exceed 50 characters'
+        ), 400
+
+    # Validate email
+
+    email_parts = email.split('@')
+
+    if (
+        len(email) > 100
+        or len(email_parts) != 2
+        or not email_parts[0]
+        or not email_parts[1]
+        or '.' not in email_parts[1]
+        or any(character.isspace() for character in email)
+    ):
+
+        return jsonify(
+            message='Enter a valid email address'
+        ), 400
+
+    # Validate phone number
+
+    if (
+        len(phone) != 10
+        or not phone.isascii()
+        or not phone.isdigit()
+    ):
+
+        return jsonify(
+            message='Enter a valid 10-digit phone number'
+        ), 400
+
+    # Validate address
+
+    if len(address) > 250:
+
+        return jsonify(
+            message='Address cannot exceed 250 characters'
+        ), 400
+
+    # Validate password length
+
+    if len(password) > 128:
+
+        return jsonify(
+            message='Password cannot exceed 128 characters'
+        ), 400
+
+    # Check duplicate email across all roles
+
+    existing_user = GradeXUser.query.filter(
+
+        db.func.lower(GradeXUser.email) == email
+
+    ).first()
+
+    if existing_user:
+
+        return jsonify(
+            message='Email already registered'
+        ), 409
+
+    try:
+
+        # Create student account
+
+        user = GradeXUser(
+
+            name=name,
+
+            email=email,
+
+            password=generate_password_hash(password),
+
+            role='student',
+
+            is_blocked=False
+
+        )
+
+        db.session.add(user)
+
+        # Generate user ID before creating profile
+
+        db.session.flush()
+
+        # Create student profile
+
+        profile = GradeXUserProfile(
+
+            user_id=user.id,
+
+            phone=phone,
+
+            address=address,
+
+            past_experience=''
+
+        )
+
+        db.session.add(profile)
+
+        # Save both records permanently
+
+        db.session.commit()
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify(
+            message='Unable to register student. Email may already exist.'
+        ), 409
+
+    return jsonify(
+
+        message='Registration successful'
+
+    ), 201
 
 
 # Database and Admin Initialization
