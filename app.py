@@ -1834,6 +1834,263 @@ def complete_examiner_booking(booking_id):
         return jsonify(message='Unable to complete examination booking'), 409
     return jsonify(message='Student examination marked as completed',booking=examiner_booking_to_dict(booking)), 200
 
+# Examiner Evaluation Management Helper Functions
+def check_evaluation_permission(booking):
+    if booking.status != 'Completed':
+        return False, ('Student examination must be completed before evaluation')
+    slot = db.session.get(GradeXSlot, booking.slot_id)
+    if not slot:
+        return False, 'Examination slot not found'
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    if not exam:
+        return False, 'Examination not found'
+    if exam.results_published:
+        return False, ('Results have been published. Evaluation is locked.')
+    if exam.status not in ['Active', 'Completed']:
+        return False, 'Examination is not eligible for evaluation'
+    questions = GradeXQuestion.query.filter_by(exam_id=exam.id).all()
+    if not questions:
+        return False, 'Examination rubric is not available'
+    total_marks = sum(question.marks for question in questions)
+    total_weightage = sum(question.weightage for question in questions)
+    if (total_marks != exam.max_marks or total_weightage != 100):
+        return False, 'Examination rubric is incomplete'
+    return True, 'Evaluation is allowed'
+
+# Convert Evaluation into Dictionary
+def evaluation_to_dict(evaluation):
+    if not evaluation:
+        return None
+    examiner = db.session.get(GradeXUser,evaluation.examiner_id)
+    return {
+        'id': evaluation.id,
+        'booking_id': evaluation.booking_id,
+        'student_id': evaluation.student_id,
+        'examiner_id': evaluation.examiner_id,
+        'examiner_name': (examiner.name if examiner else ''),
+        'total_marks': evaluation.total_marks,
+        'remarks': evaluation.remarks,
+        'evaluation_date': (evaluation.evaluation_date.isoformat() if evaluation.evaluation_date else None),
+        'status': evaluation.status}
+
+# Prepare Evaluation Form Data
+def get_evaluation_form_data(booking):
+    slot = db.session.get(GradeXSlot,booking.slot_id)
+    exam = db.session.get(GradeXExam,slot.exam_id)
+    questions = GradeXQuestion.query.filter_by(exam_id=exam.id).order_by(GradeXQuestion.id.asc()).all()
+    evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id).first()
+    existing_marks = GradeXMark.query.filter_by(booking_id=booking.id).all()
+    # Map question IDs to awarded marks
+    marks_map = {
+        mark.question_id: mark.marks for mark in existing_marks}
+    question_details = []
+    for question in questions:
+        question_details.append({
+            'question_id': question.id,
+            'question': question.question,
+            'description': question.description,
+            'max_marks': question.marks,
+            'weightage': question.weightage,
+            'awarded_marks': marks_map.get(question.id,None)})
+    can_evaluate, evaluation_message = (check_evaluation_permission(booking))
+    return {
+        'booking': examiner_booking_to_dict(booking),
+        'exam_id': exam.id,
+        'exam_name': exam.exam_name,
+        'max_marks': exam.max_marks,
+        'total_questions': len(questions),
+        'questions': question_details,
+        'evaluation': evaluation_to_dict(evaluation),
+        'can_evaluate': can_evaluate,
+        'evaluation_message': evaluation_message,
+        'results_published': exam.results_published}
+
+# Validate Submitted Evaluation
+def validate_evaluation(data, exam):
+    if not isinstance(data, dict):
+        return None, 'Invalid request data'
+    submitted_marks = data.get('marks')
+    remarks = data.get('remarks', '')
+    # Validate marks list
+    if not isinstance(submitted_marks, list):
+        return None, 'Marks must be provided as a list'
+    # Validate examiner remarks
+    if not isinstance(remarks, str):
+        return None, 'Invalid examiner remarks'
+    remarks = remarks.strip()
+    if len(remarks) > 2000:
+        return None, 'Remarks cannot exceed 2000 characters'
+    # Retrieve examination rubric
+    questions = GradeXQuestion.query.filter_by(exam_id=exam.id).all()
+    if not questions:
+        return None, 'Examination rubric is not available'
+    question_map = {question.id: question for question in questions}
+    # Every question must be evaluated
+    if len(submitted_marks) != len(questions):
+        return None, 'Marks must be entered for every rubric question'
+    validated_marks = []
+    evaluated_question_ids = set()
+    total_marks = 0
+    for item in submitted_marks:
+        if not isinstance(item, dict):
+            return None, 'Invalid question marks data'
+        question_id = item.get('question_id')
+        awarded_marks = item.get('marks')
+        # Validate question ID
+        if type(question_id) is not int:
+            return None, 'Invalid question ID'
+        # Ensure question belongs to examination
+        if question_id not in question_map:
+            return None, ('Question does not belong to this examination')
+        # Prevent duplicate questions
+        if question_id in evaluated_question_ids:
+            return None, 'Duplicate rubric question detected'
+        # Validate awarded marks
+        if type(awarded_marks) is not int:
+            return None, 'Awarded marks must be integers'
+        question = question_map[question_id]
+        if awarded_marks < 0:
+            return None, 'Awarded marks cannot be negative'
+        if awarded_marks > question.marks:
+            return None, (f'Marks for question {question_id} ' f'cannot exceed {question.marks}')
+        evaluated_question_ids.add(question_id)
+        validated_marks.append({'question_id': question_id,'marks': awarded_marks})
+        total_marks += awarded_marks
+    # Verify every rubric question was evaluated
+    if evaluated_question_ids != set(question_map.keys()):
+        return None, 'All rubric questions must be evaluated'
+    # Validate final total
+    if total_marks > exam.max_marks:
+        return None, ('Total marks exceed examination maximum marks')
+    return {'marks': validated_marks,'total_marks': total_marks,'remarks': remarks}, None
+
+# Get Examiner Evaluation List
+app.get('/api/examiner/evaluations')
+@examiner_required
+def get_examiner_evaluations():
+    examiner_id = int(get_jwt_identity())
+    status = request.args.get('status')
+    if status is not None:
+        if status not in ['Pending', 'Evaluated']:
+            return jsonify(message='Invalid evaluation status'), 400
+    # Only completed bookings can be evaluated
+    bookings = get_examiner_booking_query(examiner_id).filter(GradeXBooking.status == 'Completed').order_by(GradeXSlot.slot_date.desc(),GradeXSlot.slot_time.desc(),GradeXBooking.id.desc()).all()
+    evaluations = []
+    for booking in bookings:
+        booking_data = examiner_booking_to_dict(booking)
+        can_evaluate, evaluation_message = (check_evaluation_permission(booking))
+        booking_data.update({'can_evaluate': can_evaluate,'evaluation_message': evaluation_message})
+        if (status is not None and booking_data['evaluation_status'] != status):
+            continue
+        evaluations.append(booking_data)
+    return jsonify(evaluations), 200
+
+# Get Individual Evaluation Form
+@app.get('/api/examiner/evaluations/<int:booking_id>')
+@examiner_required
+def get_examiner_evaluation_details(booking_id):
+    examiner_id = int(get_jwt_identity())
+    booking = get_examiner_booking(booking_id,examiner_id)
+    if not booking:
+        return jsonify(message='Booking not found'), 404
+    if booking.status != 'Completed':
+        return jsonify(message='Student examination is not completed'), 409
+    return jsonify(get_evaluation_form_data(booking)), 200
+
+# Submit New Student Evaluation
+@app.post('/api/examiner/evaluations/<int:booking_id>')
+@examiner_required
+def submit_examiner_evaluation(booking_id):
+    examiner_id = int(get_jwt_identity())
+    booking = get_examiner_booking(booking_id,examiner_id)
+    if not booking:
+        return jsonify(message='Booking not found'), 404
+    # Check evaluation permission
+    allowed, permission_message = (check_evaluation_permission(booking))
+    if not allowed:
+        return jsonify(message=permission_message), 409
+    # Prevent duplicate evaluations
+    existing_evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id).first()
+    if existing_evaluation:
+        return jsonify(message='Evaluation already exists. Use update instead.'), 409
+    # Retrieve examination
+    slot = db.session.get(GradeXSlot,booking.slot_id)
+    exam = db.session.get(GradeXExam,slot.exam_id)
+    # Validate submitted marks
+    data = request.get_json(silent=True)
+    validated_data, error = validate_evaluation(data, exam)
+    if error:
+        return jsonify(message=error), 400
+    try:
+        # Store individual rubric marks
+        for item in validated_data['marks']:
+            mark = GradeXMark(booking_id=booking.id, question_id=item['question_id'], marks=item['marks'])
+            db.session.add(mark)
+        # Store evaluation summary
+        evaluation = GradeXEvaluation(
+            booking_id=booking.id,
+            student_id=booking.user_id,
+            examiner_id=examiner_id,
+            total_marks=validated_data['total_marks'],
+            remarks=validated_data['remarks'],
+            status='Submitted')
+        db.session.add(evaluation)
+        # Save all records together
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Unable to submit evaluation due to conflicting data'), 409
+    return jsonify(message='Student evaluation submitted successfully',evaluation=evaluation_to_dict(evaluation)), 201
+
+# Update Existing Student Evaluation
+@app.put('/api/examiner/evaluations/<int:booking_id>')
+@examiner_required
+def update_examiner_evaluation(booking_id):
+    examiner_id = int(get_jwt_identity())
+    booking = get_examiner_booking(booking_id,examiner_id)
+    if not booking:
+        return jsonify(message='Booking not found'), 404
+    # Check evaluation permission
+    allowed, permission_message = (check_evaluation_permission(booking))
+    if not allowed:
+        return jsonify(message=permission_message), 409
+    # Retrieve existing evaluation
+    evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id).first()
+    if not evaluation:
+        return jsonify(message='Evaluation not found'), 404
+    # Only the submitting examiner may edit it
+    if evaluation.examiner_id != examiner_id:
+        return jsonify(message='Evaluation belongs to another examiner'), 403
+    slot = db.session.get(GradeXSlot,booking.slot_id)
+    exam = db.session.get(GradeXExam,slot.exam_id)
+    # Validate updated marks
+    data = request.get_json(silent=True)
+    validated_data, error = validate_evaluation(data,exam)
+    if error:
+        return jsonify(message=error), 400
+    # Retrieve existing question marks
+    existing_marks = GradeXMark.query.filter_by(booking_id=booking.id).all()
+    marks_map = {mark.question_id: mark for mark in existing_marks}
+    try:
+        # Update individual marks
+        for item in validated_data['marks']:
+            existing_mark = marks_map.get(item['question_id'])
+            if existing_mark:
+                existing_mark.marks = item['marks']
+            else:
+                new_mark = GradeXMark(booking_id=booking.id,question_id=item['question_id'],marks=item['marks'])
+                db.session.add(new_mark)
+        # Update evaluation summary
+        evaluation.total_marks = (validated_data['total_marks'])
+        evaluation.remarks = (validated_data['remarks'])
+        evaluation.evaluation_date = current_time()
+        evaluation.status = 'Submitted'
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Unable to update evaluation'), 409
+    return jsonify(message='Student evaluation updated successfully',evaluation=evaluation_to_dict(evaluation)), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
