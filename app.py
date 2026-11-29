@@ -2231,6 +2231,141 @@ def get_examiner_history_details(booking_id):
         evaluation_details['evaluation_message'] = ('Historical records are read-only')
     return jsonify({'booking': history_data, 'evaluation_details': evaluation_details, 'read_only': True}), 200
 
+# Examiner Profile Management Helper Functions
+def examiner_profile_to_dict(user, profile):
+    return {
+        'id': user.id,
+        'name': user.name,
+        'email': user.email,
+        'role': user.role,
+        'is_blocked': user.is_blocked,
+        'department': profile.department,
+        'phone': profile.phone or '',
+        'address': profile.address or '',
+        'past_experience': profile.past_experience or ''
+    }
+
+# Validate Examiner Profile Information
+def validate_examiner_profile(data):
+    if not isinstance(data, dict):
+        return None, 'Invalid request data'
+    allowed_fields = {'name', 'phone', 'address', 'past_experience'}
+    # Prevent modification of administrator-controlled fields
+    if set(data.keys()) - allowed_fields:
+        return None, 'Request contains fields that cannot be modified'
+    name = data.get('name')
+    phone = data.get('phone')
+    address = data.get('address')
+    past_experience = data.get('past_experience', '')
+    # Validate field types
+    if not all(
+        isinstance(value, str)
+        for value in [name, phone, address, past_experience]):
+        return None, 'Profile fields must contain valid text'
+    # Remove unnecessary whitespace
+    name = name.strip()
+    phone = phone.strip()
+    address = address.strip()
+    past_experience = past_experience.strip()
+    # Validate name
+    if not name:
+        return None, 'Full name is required'
+    if len(name) > 50:
+        return None, 'Name cannot exceed 50 characters'
+    # Validate phone number
+    if (len(phone) != 10 or not phone.isascii() or not phone.isdigit()):
+        return None, 'Phone number must contain exactly 10 digits'
+    # Validate address
+    if not address:
+        return None, 'Address is required'
+    if len(address) > 250:
+        return None, 'Address cannot exceed 250 characters'
+    # Validate professional experience
+    if len(past_experience) > 2000:
+        return None, 'Past experience cannot exceed 2000 characters'
+    return {'name': name, 'phone': phone, 'address': address, 'past_experience': past_experience}, None
+
+# Get Examiner Profile
+@app.get('/api/examiner/profile')
+@examiner_required
+def get_examiner_profile():
+    examiner_id = int(get_jwt_identity())
+    user = db.session.get(GradeXUser,examiner_id)
+    profile = GradeXStaffProfile.query.filter_by(user_id=examiner_id).first()
+    if not user or not profile:
+        return jsonify(message='Examiner profile not found'), 404
+    return jsonify(examiner_profile_to_dict(user, profile)), 200
+
+# Update Examiner Profile
+@app.put('/api/examiner/profile')
+@examiner_required
+def update_examiner_profile():
+    examiner_id = int(get_jwt_identity())
+    user = db.session.get(GradeXUser, examiner_id)
+    profile = GradeXStaffProfile.query.filter_by(user_id=examiner_id).first()
+    if not user or not profile:
+        return jsonify(message='Examiner profile not found'), 404
+    data = request.get_json(silent=True)
+    validated_data, error = validate_examiner_profile(data)
+    if error:
+        return jsonify(message=error), 400
+    # Update user information
+    user.name = validated_data['name']
+   # Update staff profile information
+    profile.phone = validated_data['phone']
+    profile.address = validated_data['address']
+    profile.past_experience = validated_data['past_experience']
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Unable to update examiner profile'), 409
+    return jsonify({'message': 'Profile updated successfully','profile': examiner_profile_to_dict(user, profile)}), 200
+
+# Change Examiner Password
+@app.put('/api/examiner/profile/password')
+@examiner_required
+def change_examiner_password():
+    examiner_id = int(get_jwt_identity())
+    user = db.session.get(GradeXUser,examiner_id)
+    if not user:
+        return jsonify(message='Examiner account not found'), 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(message='Invalid request data'), 400
+    allowed_fields = {'current_password', 'new_password', 'confirm_password'}
+    if set(data.keys()) - allowed_fields:
+        return jsonify(message='Invalid password request fields'), 400
+    current_password = data.get('current_password')
+    new_password = data.get('new_password')
+    confirm_password = data.get('confirm_password')
+    # Validate password field types
+    if not all(isinstance(value, str) for value in [current_password, new_password, confirm_password]):
+        return jsonify(message='All password fields are required'), 400
+   # Validate empty passwords
+    if (not current_password.strip() or not new_password.strip() or not confirm_password.strip()):
+        return jsonify(message='All password fields are required'), 400
+    # Validate password length
+    if any(len(value) > 128 for value in [current_password,new_password,confirm_password]):
+        return jsonify(message='Password cannot exceed 128 characters'), 400
+    # Verify current password
+    if not check_password_hash(user.password,current_password):
+        return jsonify(message='Current password is incorrect'), 400
+    # Verify password confirmation
+    if new_password != confirm_password:
+        return jsonify(message='New password and confirmation do not match'), 400
+    # Prevent reusing the current password
+    if check_password_hash(user.password,new_password):
+        return jsonify(message='New password must differ from the current password'), 400
+    # Hash and save the new password
+    user.password = generate_password_hash(new_password)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Unable to change password'), 409
+    return jsonify({'message': 'Password changed successfully. Please log in again.'}), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
