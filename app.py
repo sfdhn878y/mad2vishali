@@ -2091,6 +2091,146 @@ def update_examiner_evaluation(booking_id):
         return jsonify(message='Unable to update evaluation'), 409
     return jsonify(message='Student evaluation updated successfully',evaluation=evaluation_to_dict(evaluation)), 200
 
+# Examiner Examination History Helper Functions
+def get_examiner_history_query(examiner_id):
+    return get_examiner_booking_query(examiner_id).filter(GradeXBooking.status.in_(['Completed', 'Cancelled']))
+# Convert Historical Booking into Dictionary
+def examiner_history_to_dict(booking):
+    history_data = examiner_booking_to_dict(booking)
+    evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id).first()
+    max_marks = history_data['max_marks']
+    percentage = None
+    if (evaluation and evaluation.status == 'Submitted' and max_marks > 0):
+        percentage = round(evaluation.total_marks / max_marks * 100,2)
+    history_data.update({
+        'remarks': (evaluation.remarks if evaluation else ''),
+        'evaluation_date': (evaluation.evaluation_date.isoformat() if evaluation and evaluation.evaluation_date else None),
+        'percentage': percentage})
+    return history_data
+
+# Get Examiner Examination History
+@app.get('/api/examiner/history')
+@examiner_required
+def get_examiner_history():
+    examiner_id = int(get_jwt_identity())
+    # Optional filters
+    exam_id = request.args.get('exam_id')
+    status = request.args.get('status')
+    evaluation_status = request.args.get('evaluation_status')
+    # Validate examination ID
+    if exam_id is not None:
+        try:
+            exam_id = int(exam_id)
+            if exam_id <= 0:
+                raise ValueError
+        except ValueError:
+            return jsonify(message='Invalid examination ID'), 400
+    # Validate booking status
+    if status is not None:
+        if status not in ['Completed','Cancelled']:
+            return jsonify(message='Invalid history booking status'), 400
+   # Validate evaluation status
+    if evaluation_status is not None:
+        if evaluation_status not in ['Pending','Evaluated', 'Not Applicable']:
+            return jsonify(message='Invalid evaluation status'), 400
+    # Retrieve historical records
+    query = get_examiner_history_query(examiner_id)
+    # Apply examination filter
+    if exam_id is not None:
+        query = query.filter(GradeXSlot.exam_id == exam_id)
+    # Apply booking status filter
+    if status is not None:
+        query = query.filter(GradeXBooking.status == status)
+    # Retrieve latest records first
+    bookings = query.order_by(GradeXSlot.slot_date.desc(), GradeXSlot.slot_time.desc(), GradeXBooking.id.desc()).all()
+    history = []
+    for booking in bookings:
+        record = examiner_history_to_dict(booking)
+        # Apply evaluation status filter
+        if (evaluation_status is not None and record['evaluation_status'] != evaluation_status):
+            continue
+        history.append(record)
+    return jsonify(history), 200
+
+# Get Examiner Historical Statistics
+@app.get('/api/examiner/history/statistics')
+@examiner_required
+def get_examiner_history_statistics():
+    examiner_id = int(get_jwt_identity())
+    bookings = get_examiner_history_query(examiner_id).all()
+    total_records = len(bookings)
+    completed_bookings = 0
+    cancelled_bookings = 0
+    evaluated_bookings = 0
+    pending_evaluations = 0
+    published_results = 0
+    unpublished_results = 0
+    conducted_examinations = set()
+    completed_student_ids = set()
+    percentages = []
+    for booking in bookings:
+        if booking.status == 'Cancelled':
+            cancelled_bookings += 1
+            continue
+        if booking.status != 'Completed':
+            continue
+        completed_bookings += 1
+        completed_student_ids.add(booking.user_id)
+        slot = db.session.get(GradeXSlot, booking.slot_id)
+        exam = (db.session.get(GradeXExam, slot.exam_id) if slot else None)
+        if exam:
+            conducted_examinations.add(exam.id)
+        evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id).first()
+        if (evaluation and evaluation.status == 'Submitted'):
+            evaluated_bookings += 1
+            if exam and exam.results_published:
+                published_results += 1
+            else:
+                unpublished_results += 1
+            if exam and exam.max_marks > 0:
+                percentage = (evaluation.total_marks /exam.max_marks * 100)
+                percentages.append(percentage)
+        else:
+            pending_evaluations += 1
+    # Calculate normalized performance statistics
+    average_percentage = (round(sum(percentages) / len(percentages), 2) if percentages else None)
+    highest_percentage = (round(max(percentages), 2) if percentages else None)
+    lowest_percentage = (round(min(percentages), 2) if percentages else None)
+    return jsonify({
+        'total_records': total_records,
+        'completed_bookings': completed_bookings,
+        'cancelled_bookings': cancelled_bookings,
+        'evaluated_bookings': evaluated_bookings,
+        'pending_evaluations': pending_evaluations,
+        'published_results': published_results,
+        'unpublished_results': unpublished_results,
+        'conducted_examinations': len(conducted_examinations),
+        'unique_completed_students': len(completed_student_ids),
+        'average_percentage': average_percentage,
+        'highest_percentage': highest_percentage,
+        'lowest_percentage': lowest_percentage}), 200
+
+# Get Individual Historical Booking Details
+@app.get('/api/examiner/history/<int:booking_id>')
+@examiner_required
+def get_examiner_history_details(booking_id):
+    examiner_id = int(get_jwt_identity())
+    booking = get_examiner_booking(booking_id,examiner_id)
+    if not booking:
+        return jsonify(message='Historical booking not found'), 404
+    # Only completed or cancelled records belong to history
+    if booking.status not in ['Completed', 'Cancelled']:
+        return jsonify(message='Booking is not a historical record'), 409
+    history_data = examiner_history_to_dict(booking)
+    evaluation_details = None
+    # Retrieve detailed rubric marks for completed bookings
+    if booking.status == 'Completed':
+        evaluation_details = get_evaluation_form_data(booking)
+        # History is strictly read-only
+        evaluation_details['can_evaluate'] = False
+        evaluation_details['evaluation_message'] = ('Historical records are read-only')
+    return jsonify({'booking': history_data, 'evaluation_details': evaluation_details, 'read_only': True}), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
