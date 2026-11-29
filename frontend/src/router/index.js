@@ -4,13 +4,22 @@ import { createRouter, createWebHistory } from 'vue-router'
 import Login from '../views/Login.vue'
 import Register from '../views/Register.vue'
 
+// Admin Pages
+
 import AdminDashboard from '../views/admin/Dashboard.vue'
 import AdminCourses from '../views/admin/Courses.vue'
 import AdminExaminers from '../views/admin/Examiners.vue'
 import AdminExaminations from '../views/admin/Examinations.vue'
 import AdminRubrics from '../views/admin/Rubrics.vue'
+import AdminStudents from '../views/admin/Students.vue'
+
+// Examiner Pages
+
+import ExaminerDashboard from '../views/examiner/Dashboard.vue'
 
 const routes = [
+
+    // Authentication Routes
 
     {
         path: '/',
@@ -23,6 +32,8 @@ const routes = [
         name: 'Register',
         component: Register
     },
+
+    // Admin Routes
 
     {
         path: '/admin/dashboard',
@@ -72,13 +83,38 @@ const routes = [
             requiresAuth: true,
             role: 'admin'
         }
+    },
+
+    {
+        path: '/admin/students',
+        name: 'AdminStudents',
+        component: AdminStudents,
+        meta: {
+            requiresAuth: true,
+            role: 'admin'
+        }
+    },
+
+    // Examiner Routes
+
+    {
+        path: '/examiner/dashboard',
+        name: 'ExaminerDashboard',
+        component: ExaminerDashboard,
+        meta: {
+            requiresAuth: true,
+            role: 'examiner'
+        }
     }
 
 ]
 
 const router = createRouter({
+
     history: createWebHistory(),
+
     routes: routes
+
 })
 
 // Navigation Guard
@@ -86,6 +122,7 @@ const router = createRouter({
 router.beforeEach((to, from) => {
 
     const token = sessionStorage.getItem('token')
+
     const role = sessionStorage.getItem('role')
 
     if (to.meta.requiresAuth && !token) {
