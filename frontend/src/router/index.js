@@ -17,6 +17,7 @@ import AdminStudents from '../views/admin/Students.vue'
 
 import ExaminerDashboard from '../views/examiner/Dashboard.vue'
 import ExaminerAssignedExams from '../views/examiner/AssignedExams.vue'
+import ExaminerManageSlots from '../views/examiner/ManageSlots.vue'
 const routes = [
 
     // Authentication Routes
@@ -111,6 +112,16 @@ const routes = [
     path: '/examiner/examinations',
     name: 'ExaminerAssignedExams',
     component: ExaminerAssignedExams,
+    meta: {
+        requiresAuth: true,
+        role: 'examiner'
+    }
+},
+
+{
+    path: '/examiner/slots',
+    name: 'ExaminerManageSlots',
+    component: ExaminerManageSlots,
     meta: {
         requiresAuth: true,
         role: 'examiner'

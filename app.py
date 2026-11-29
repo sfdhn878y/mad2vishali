@@ -2,15 +2,16 @@ from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta,date, time
 import sqlite3
 from flask_cors import CORS
 from functools import wraps
 from sqlalchemy.exc import IntegrityError
 from flask_jwt_extended import (JWTManager,create_access_token,jwt_required,get_jwt_identity,get_jwt)
 from werkzeug.security import generate_password_hash, check_password_hash
-from datetime import timedelta
 import os
+from urllib.parse import urlparse
+
 
 # Flask application
 app = Flask(__name__)
@@ -929,1643 +930,753 @@ def get_rubrics(exam_id):
 @app.post('/api/examinations/<int:exam_id>/rubrics')
 @admin_required
 def add_rubric(exam_id):
-
-    exam = db.session.get(
-        GradeXExam,
-        exam_id
-    )
-
+    exam = db.session.get(GradeXExam,exam_id)
     if not exam:
-
-        return jsonify(
-            message='Examination not found'
-        ), 404
-
+        return jsonify(message='Examination not found'), 404
     modification_error = check_rubric_modification(exam)
-
     if modification_error:
-
-        return jsonify(
-            message=modification_error
-        ), 409
-
+        return jsonify(message=modification_error), 409
     data = request.get_json(silent=True)
-
     rubric_data, error = validate_rubric(data)
-
     if error:
-
         return jsonify(message=error), 400
-
     # Check duplicate question
-
     existing_question = GradeXQuestion.query.filter(
-
         GradeXQuestion.exam_id == exam_id,
-
         db.func.lower(GradeXQuestion.question) ==
-        rubric_data['question'].lower()
-
-    ).first()
-
+        rubric_data['question'].lower()).first()
     if existing_question:
-
         return jsonify(
-            message='Question already exists in this examination'
-        ), 409
-
+            message='Question already exists in this examination'), 409
     # Calculate current totals
-
-    total_marks, total_weightage = get_rubric_totals(
-        exam_id
-    )
-
+    total_marks, total_weightage = get_rubric_totals(exam_id)
     # Prevent exceeding maximum marks
-
     if total_marks + rubric_data['marks'] > exam.max_marks:
-
         return jsonify(
-
-            message='Total rubric marks cannot exceed examination maximum marks',
-
-            remaining_marks=exam.max_marks - total_marks
-
-        ), 400
-
+            message='Total rubric marks cannot exceed examination maximum marks',remaining_marks=exam.max_marks - total_marks), 400
     # Prevent exceeding 100% weightage
-
     if total_weightage + rubric_data['weightage'] > 100:
-
-        return jsonify(
-
-            message='Total rubric weightage cannot exceed 100%',
-
-            remaining_weightage=100 - total_weightage
-
-        ), 400
-
+        return jsonify(message='Total rubric weightage cannot exceed 100%',remaining_weightage=100 - total_weightage), 400
     # Create question
-
-    question = GradeXQuestion(
-
-        **rubric_data,
-
-        exam_id=exam_id
-
-    )
-
+    question = GradeXQuestion(**rubric_data,exam_id=exam_id)
     db.session.add(question)
-
     try:
-
         db.session.commit()
-
     except IntegrityError:
-
         db.session.rollback()
+        return jsonify(message='Unable to add rubric question'), 409
+    return jsonify(message='Rubric question added successfully',question=rubric_to_dict(question)), 201
 
-        return jsonify(
-            message='Unable to add rubric question'
-        ), 409
-
-    return jsonify(
-
-        message='Rubric question added successfully',
-
-        question=rubric_to_dict(question)
-
-    ), 201
-
-
-# ==================================================
 # 3. Update Rubric Question
-# ==================================================
-
 @app.put('/api/rubrics/<int:question_id>')
 @admin_required
 def update_rubric(question_id):
-
-    question = db.session.get(
-        GradeXQuestion,
-        question_id
-    )
-
+    question = db.session.get(GradeXQuestion,question_id)
     if not question:
-
-        return jsonify(
-            message='Rubric question not found'
-        ), 404
-
-    exam = db.session.get(
-        GradeXExam,
-        question.exam_id
-    )
-
+        return jsonify(message='Rubric question not found'), 404
+    exam = db.session.get(GradeXExam,question.exam_id)
     if not exam:
-
-        return jsonify(
-            message='Examination not found'
-        ), 404
-
+        return jsonify(message='Examination not found'), 404
     modification_error = check_rubric_modification(exam)
-
     if modification_error:
-
-        return jsonify(
-            message=modification_error
-        ), 409
-
+        return jsonify(message=modification_error), 409
     data = request.get_json(silent=True)
-
     rubric_data, error = validate_rubric(data)
-
     if error:
-
         return jsonify(message=error), 400
-
     # Check duplicate question
-
     existing_question = GradeXQuestion.query.filter(
-
         GradeXQuestion.exam_id == exam.id,
-
         GradeXQuestion.id != question_id,
-
-        db.func.lower(GradeXQuestion.question) ==
-        rubric_data['question'].lower()
-
-    ).first()
-
+        db.func.lower(GradeXQuestion.question) ==rubric_data['question'].lower()).first()
     if existing_question:
-
-        return jsonify(
-            message='Question already exists in this examination'
-        ), 409
-
-    # Calculate totals excluding current question
-
-    total_marks, total_weightage = get_rubric_totals(
-
-        exam.id,
-
-        exclude_id=question_id
-
-    )
-
+        return jsonify(message='Question already exists in this examination'), 409
+   # Calculate totals excluding current question
+    total_marks, total_weightage = get_rubric_totals(exam.id,exclude_id=question_id)
     if total_marks + rubric_data['marks'] > exam.max_marks:
-
-        return jsonify(
-
-            message='Total rubric marks cannot exceed examination maximum marks',
-
-            remaining_marks=exam.max_marks - total_marks
-
-        ), 400
-
+        return jsonify(message='Total rubric marks cannot exceed examination maximum marks',remaining_marks=exam.max_marks - total_marks), 400
     if total_weightage + rubric_data['weightage'] > 100:
-
         return jsonify(
-
-            message='Total rubric weightage cannot exceed 100%',
-
-            remaining_weightage=100 - total_weightage
-
-        ), 400
-
+            message='Total rubric weightage cannot exceed 100%',remaining_weightage=100 - total_weightage), 400
     # Update question details
-
     question.question = rubric_data['question']
-
     question.description = rubric_data['description']
-
     question.marks = rubric_data['marks']
-
     question.weightage = rubric_data['weightage']
-
     try:
-
         db.session.commit()
-
     except IntegrityError:
-
         db.session.rollback()
+        return jsonify(message='Unable to update rubric question'), 409
+    return jsonify(message='Rubric question updated successfully',question=rubric_to_dict(question)), 200
 
-        return jsonify(
-            message='Unable to update rubric question'
-        ), 409
-
-    return jsonify(
-
-        message='Rubric question updated successfully',
-
-        question=rubric_to_dict(question)
-
-    ), 200
-
-
-# ==================================================
 # 4. Delete Rubric Question
-# ==================================================
-
 @app.delete('/api/rubrics/<int:question_id>')
 @admin_required
 def delete_rubric(question_id):
-
-    question = db.session.get(
-        GradeXQuestion,
-        question_id
-    )
-
+    question = db.session.get(GradeXQuestion,question_id)
     if not question:
-
-        return jsonify(
-            message='Rubric question not found'
-        ), 404
-
-    exam = db.session.get(
-        GradeXExam,
-        question.exam_id
-    )
-
+        return jsonify(message='Rubric question not found'), 404
+    exam = db.session.get(GradeXExam,question.exam_id)
     if not exam:
-
-        return jsonify(
-            message='Examination not found'
-        ), 404
-
+        return jsonify(message='Examination not found'), 404
     modification_error = check_rubric_modification(exam)
-
     if modification_error:
-
-        return jsonify(
-            message=modification_error
-        ), 409
-
+        return jsonify(message=modification_error), 409
     try:
-
         db.session.delete(question)
-
         db.session.commit()
-
     except IntegrityError:
-
         db.session.rollback()
+        return jsonify(message='Unable to delete rubric question'), 409
+    return jsonify(message='Rubric question deleted successfully'), 200
 
-        return jsonify(
-            message='Unable to delete rubric question'
-        ), 409
-
-    return jsonify(
-        message='Rubric question deleted successfully'
-    ), 200
-
-
-# ==================================================
 # Student Registration API
-# ==================================================
-
 @app.post('/api/register')
 def register():
-
     data = request.get_json(silent=True)
-
     # Validate request
-
     if not isinstance(data, dict):
-
-        return jsonify(
-            message='Invalid request'
-        ), 400
-
+       return jsonify(message='Invalid request'), 400
     # Retrieve registration details
-
     name = data.get('name', '')
     email = data.get('email', '')
     phone = data.get('phone', '')
     address = data.get('address', '')
     password = data.get('password', '')
-
     # Validate data types
-
-    if not all(isinstance(value, str) for value in [
-        name,
-        email,
-        phone,
-        address,
-        password
-    ]):
-
-        return jsonify(
-            message='Invalid registration details'
-        ), 400
-
+    if not all(isinstance(value, str) for value in [name,email,phone,address,password]):
+        return jsonify(message='Invalid registration details'), 400
     # Remove unnecessary spaces
-
     name = name.strip()
     email = email.strip().lower()
     phone = phone.strip()
     address = address.strip()
-
     # Validate required fields
-
     if not name or not email or not phone or not address or not password.strip():
-
-        return jsonify(
-            message='Please fill all required fields'
-        ), 400
-
+        return jsonify(message='Please fill all required fields'), 400
     # Validate name
-
     if len(name) > 50:
-
-        return jsonify(
-            message='Name cannot exceed 50 characters'
-        ), 400
-
+        return jsonify(message='Name cannot exceed 50 characters'), 400
     # Validate email
-
     email_parts = email.split('@')
-
-    if (
-        len(email) > 100
-        or len(email_parts) != 2
-        or not email_parts[0]
-        or not email_parts[1]
-        or '.' not in email_parts[1]
-        or any(character.isspace() for character in email)
-    ):
-
-        return jsonify(
-            message='Enter a valid email address'
-        ), 400
-
+    if (len(email) > 100 or len(email_parts) != 2 or not email_parts[0] or not email_parts[1] or '.' not in email_parts[1] or any(character.isspace() for character in email)):
+        return jsonify(message='Enter a valid email address'), 400
     # Validate phone number
-
-    if (
-        len(phone) != 10
-        or not phone.isascii()
-        or not phone.isdigit()
-    ):
-
-        return jsonify(
-            message='Enter a valid 10-digit phone number'
-        ), 400
-
+    if (len(phone) != 10 or not phone.isascii() or not phone.isdigit()):
+        return jsonify(message='Enter a valid 10-digit phone number'), 400
     # Validate address
-
     if len(address) > 250:
-
-        return jsonify(
-            message='Address cannot exceed 250 characters'
-        ), 400
-
+        return jsonify(message='Address cannot exceed 250 characters'), 400
     # Validate password length
-
     if len(password) > 128:
-
-        return jsonify(
-            message='Password cannot exceed 128 characters'
-        ), 400
-
+        return jsonify(message='Password cannot exceed 128 characters'), 400
     # Check duplicate email across all roles
-
-    existing_user = GradeXUser.query.filter(
-
-        db.func.lower(GradeXUser.email) == email
-
-    ).first()
-
+    existing_user = GradeXUser.query.filter(db.func.lower(GradeXUser.email) == email).first()
     if existing_user:
-
-        return jsonify(
-            message='Email already registered'
-        ), 409
-
+        return jsonify(message='Email already registered'), 409
     try:
-
         # Create student account
-
-        user = GradeXUser(
-
-            name=name,
-
-            email=email,
-
-            password=generate_password_hash(password),
-
-            role='student',
-
-            is_blocked=False
-
-        )
-
+        user = GradeXUser(name=name, email=email, password=generate_password_hash(password), role='student', is_blocked=False)
         db.session.add(user)
-
         # Generate user ID before creating profile
-
         db.session.flush()
-
         # Create student profile
-
-        profile = GradeXUserProfile(
-
-            user_id=user.id,
-
-            phone=phone,
-
-            address=address,
-
-            past_experience=''
-
-        )
-
+        profile = GradeXUserProfile(user_id=user.id, phone=phone, address=address, past_experience='')
         db.session.add(profile)
-
         # Save both records permanently
-
         db.session.commit()
-
     except IntegrityError:
-
         db.session.rollback()
+        return jsonify(message='Unable to register student. Email may already exist.'), 409
+    return jsonify(message='Registration successful'), 201
 
-        return jsonify(
-            message='Unable to register student. Email may already exist.'
-        ), 409
-
-    return jsonify(
-
-        message='Registration successful'
-
-    ), 201
-
-
-# ==================================================
 # Student Management Helper Function
-# ==================================================
-
 def student_to_dict(user, profile):
-
     return {
         'id': user.id,
         'name': user.name,
         'email': user.email,
         'is_blocked': user.is_blocked,
-
         'phone': profile.phone if profile else '',
-
         'address': profile.address if profile else '',
+        'past_experience': profile.past_experience if profile else ''}
 
-        'past_experience':
-            profile.past_experience if profile else ''
-    }
-
-
-# ==================================================
 # Validate Student Details
-# ==================================================
-
 def validate_student(data):
-
     if not isinstance(data, dict):
-
         return None, 'Invalid request'
-
     name = data.get('name', '')
     email = data.get('email', '')
     phone = data.get('phone', '')
     address = data.get('address', '')
     past_experience = data.get('past_experience', '')
-
     # Validate data types
-
-    if not all(isinstance(value, str) for value in [
-        name,
-        email,
-        phone,
-        address,
-        past_experience
-    ]):
-
+    if not all(isinstance(value, str) for value in [name, email, phone, address, past_experience]):
         return None, 'Invalid student details'
-
     # Remove unnecessary spaces
-
     name = name.strip()
     email = email.strip().lower()
     phone = phone.strip()
     address = address.strip()
     past_experience = past_experience.strip()
-
     # Validate required fields
-
     if not name or not email or not phone or not address:
-
         return None, 'Please fill all required fields'
-
     # Validate name
-
     if len(name) > 50:
-
         return None, 'Name cannot exceed 50 characters'
-
     # Validate email
-
     email_parts = email.split('@')
-
-    if (
-        len(email) > 100
-        or len(email_parts) != 2
-        or not email_parts[0]
-        or not email_parts[1]
-        or '.' not in email_parts[1]
-        or any(character.isspace() for character in email)
-    ):
-
+    if (len(email) > 100 or len(email_parts) != 2 or not email_parts[0] or not email_parts[1] or '.' not in email_parts[1] or any(character.isspace() for character in email)):
         return None, 'Enter a valid email address'
-
     # Validate phone number
-
-    if (
-        len(phone) != 10
-        or not phone.isascii()
-        or not phone.isdigit()
-    ):
-
+    if (len(phone) != 10 or not phone.isascii() or not phone.isdigit()):
         return None, 'Enter a valid 10-digit phone number'
-
     # Validate address
-
     if len(address) > 250:
-
         return None, 'Address cannot exceed 250 characters'
-
     return {
-
         'name': name,
-
         'email': email,
-
         'phone': phone,
-
         'address': address,
+        'past_experience': past_experience}, None
 
-        'past_experience': past_experience
-
-    }, None
-
-
-# ==================================================
 # 1. View All Registered Students
-# ==================================================
-
 @app.get('/api/students')
 @admin_required
 def get_students():
+    students = db.session.query(GradeXUser,GradeXUserProfile).outerjoin(GradeXUserProfile,GradeXUser.id == GradeXUserProfile.user_id).filter(GradeXUser.role == 'student').order_by(GradeXUser.id.desc()).all()
+    return jsonify([student_to_dict(user, profile)for user, profile in students]), 200
 
-    students = db.session.query(
-
-        GradeXUser,
-
-        GradeXUserProfile
-
-    ).outerjoin(
-
-        GradeXUserProfile,
-
-        GradeXUser.id == GradeXUserProfile.user_id
-
-    ).filter(
-
-        GradeXUser.role == 'student'
-
-    ).order_by(
-
-        GradeXUser.id.desc()
-
-    ).all()
-
-    return jsonify([
-
-        student_to_dict(user, profile)
-
-        for user, profile in students
-
-    ]), 200
-
-
-# ==================================================
 # 2. Update Student Details
-# ==================================================
-
 @app.put('/api/students/<int:student_id>')
 @admin_required
 def update_student(student_id):
-
-    student = db.session.get(
-
-        GradeXUser,
-
-        student_id
-
-    )
-
-    # Check student account
-
+    student = db.session.get(GradeXUser,student_id)
+   # Check student account
     if not student or student.role != 'student':
-
-        return jsonify(
-            message='Student not found'
-        ), 404
-
+        return jsonify(message='Student not found'), 404
     # Retrieve request details
-
     data = request.get_json(silent=True)
-
     student_data, error = validate_student(data)
-
     if error:
-
         return jsonify(message=error), 400
-
     # Check duplicate email
-
-    existing_user = GradeXUser.query.filter(
-
-        db.func.lower(GradeXUser.email) ==
-        student_data['email'],
-
-        GradeXUser.id != student_id
-
-    ).first()
-
+    existing_user = GradeXUser.query.filter(db.func.lower(GradeXUser.email) ==student_data['email'],GradeXUser.id != student_id).first()
     if existing_user:
-
-        return jsonify(
-            message='Email already registered'
-        ), 409
-
+        return jsonify(message='Email already registered'), 409
     # Update user details
-
     student.name = student_data['name']
-
     student.email = student_data['email']
-
     # Retrieve student profile
-
-    profile = GradeXUserProfile.query.filter_by(
-
-        user_id=student_id
-
-    ).first()
-
+    profile = GradeXUserProfile.query.filter_by(user_id=student_id).first()
     # Create profile if missing
-
     if not profile:
-
-        profile = GradeXUserProfile(
-
-            user_id=student_id
-
-        )
-
+        profile = GradeXUserProfile(user_id=student_id)
         db.session.add(profile)
-
     # Update profile details
-
     profile.phone = student_data['phone']
-
     profile.address = student_data['address']
-
     profile.past_experience = student_data['past_experience']
-
     try:
-
         db.session.commit()
-
     except IntegrityError:
-
         db.session.rollback()
+        return jsonify(message='Unable to update student details'), 409
+    return jsonify(message='Student updated successfully',student=student_to_dict(student, profile)), 200
 
-        return jsonify(
-            message='Unable to update student details'
-        ), 409
-
-    return jsonify(
-
-        message='Student updated successfully',
-
-        student=student_to_dict(student, profile)
-
-    ), 200
-
-
-# ==================================================
 # 3. Block or Unblock Student
-# ==================================================
-
 @app.patch('/api/students/<int:student_id>/status')
 @admin_required
 def update_student_status(student_id):
-
-    student = db.session.get(
-
-        GradeXUser,
-
-        student_id
-
-    )
-
+    student = db.session.get(GradeXUser,student_id)
     if not student or student.role != 'student':
-
-        return jsonify(
-            message='Student not found'
-        ), 404
-
+        return jsonify(message='Student not found'), 404
     data = request.get_json(silent=True)
-
-    if (
-        not isinstance(data, dict)
-        or type(data.get('is_blocked')) is not bool
-    ):
-
-        return jsonify(
-            message='Invalid account status'
-        ), 400
-
+    if (not isinstance(data, dict) or type(data.get('is_blocked')) is not bool):
+        return jsonify(message='Invalid account status'), 400
     # Update student account status
-
     student.is_blocked = data['is_blocked']
-
     db.session.commit()
-
     if student.is_blocked:
-
         message = 'Student blocked successfully'
-
     else:
-
         message = 'Student unblocked successfully'
+    return jsonify(message=message,is_blocked=student.is_blocked), 200
 
-    return jsonify(
-
-        message=message,
-
-        is_blocked=student.is_blocked
-
-    ), 200
-
-
-# ==================================================
 # 4. Delete Student
-# ==================================================
-
 @app.delete('/api/students/<int:student_id>')
 @admin_required
 def delete_student(student_id):
-
-    student = db.session.get(
-
-        GradeXUser,
-
-        student_id
-
-    )
-
+    student = db.session.get(GradeXUser,student_id)
     if not student or student.role != 'student':
-
-        return jsonify(
-            message='Student not found'
-        ), 404
-
+        return jsonify(message='Student not found'), 404
     # Check existing bookings
-
-    existing_booking = GradeXBooking.query.filter_by(
-
-        user_id=student_id
-
-    ).first()
-
+    existing_booking = GradeXBooking.query.filter_by(user_id=student_id).first()
     # Check existing evaluations
-
-    existing_evaluation = GradeXEvaluation.query.filter_by(
-
-        student_id=student_id
-
-    ).first()
-
+    existing_evaluation = GradeXEvaluation.query.filter_by(student_id=student_id).first()
     # Check existing export jobs
-
-    existing_export = GradeXExportJob.query.filter_by(
-
-        user_id=student_id
-
-    ).first()
-
+    existing_export = GradeXExportJob.query.filter_by(user_id=student_id).first()
     # Protect associated records
-
-    if (
-        existing_booking
-        or existing_evaluation
-        or existing_export
-    ):
-
-        return jsonify(
-
-            message='Cannot delete student with associated records. Block the student instead.'
-
-        ), 409
-
+    if (existing_booking or existing_evaluation or existing_export):
+        return jsonify(message='Cannot delete student with associated records. Block the student instead.'), 409
     try:
-
         db.session.delete(student)
-
         db.session.commit()
-
     except IntegrityError:
-
         db.session.rollback()
-
-        return jsonify(
-            message='Unable to delete student'
-        ), 409
-
-    return jsonify(
-
-        message='Student deleted successfully'
-
-    ), 200
-
-
-# ==================================================
+        return jsonify(message='Unable to delete student'), 409
+    return jsonify(message='Student deleted successfully'), 200
 # Examiner Authorization Decorator
-# ==================================================
-
 def examiner_required(function):
-
     @wraps(function)
     @jwt_required()
     def wrapper(*args, **kwargs):
-
         try:
-
             user_id = int(get_jwt_identity())
-
         except (TypeError, ValueError):
-
-            return jsonify(
-                message='Invalid user identity'
-            ), 401
-
-        user = db.session.get(
-            GradeXUser,
-            user_id
-        )
-
+            return jsonify(message='Invalid user identity'), 401
+        user = db.session.get(GradeXUser,user_id)
         if not user or user.role != 'examiner':
-
-            return jsonify(
-                message='Examiner access required'
-            ), 403
-
+            return jsonify(message='Examiner access required'), 403
         if user.is_blocked:
-
-            return jsonify(
-                message='Account is blocked'
-            ), 403
-
+            return jsonify(message='Account is blocked'), 403
         return function(*args, **kwargs)
-
     return wrapper
-
-
-# ==================================================
-# Examiner Dashboard API
-# ==================================================
-
+ 
+ # Examiner Dashboard API
 @app.get('/api/examiner/dashboard')
 @examiner_required
 def examiner_dashboard():
-
     # Retrieve logged-in examiner ID
-
     examiner_id = int(get_jwt_identity())
-
     # Retrieve examiner account
-
-    examiner = db.session.get(
-        GradeXUser,
-        examiner_id
-    )
-
+    examiner = db.session.get(GradeXUser,examiner_id)
     # Retrieve examiner profile
-
-    profile = GradeXStaffProfile.query.filter_by(
-        user_id=examiner_id
-    ).first()
-
+    profile = GradeXStaffProfile.query.filter_by(user_id=examiner_id).first()
     # Current Indian date
-
-    today = datetime.now(
-        timezone(timedelta(hours=5, minutes=30))
-    ).date()
-
-
-    # --------------------------------------------------
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
     # 1. Total Assigned Examinations
-    # --------------------------------------------------
-
-    total_examinations = GradeXExam.query.filter_by(
-
-        examiner_id=examiner_id
-
-    ).count()
-
-
-    # --------------------------------------------------
+    total_examinations = GradeXExam.query.filter_by(examiner_id=examiner_id).count()
     # 2. Total Created Slots
-    # --------------------------------------------------
-
-    total_slots = GradeXSlot.query.filter_by(
-
-        examiner_id=examiner_id
-
-    ).count()
-
-
-    # --------------------------------------------------
+    total_slots = GradeXSlot.query.filter_by(examiner_id=examiner_id).count()
     # Examiner Booking Query
-    # --------------------------------------------------
-
-    examiner_bookings = GradeXBooking.query.join(
-
-        GradeXSlot,
-
-        GradeXBooking.slot_id == GradeXSlot.id
-
-    ).filter(
-
-        db.or_(
-
-            GradeXBooking.assigned_examiner_id ==
-            examiner_id,
-
-            db.and_(
-
-                GradeXBooking.assigned_examiner_id.is_(None),
-
-                GradeXSlot.examiner_id == examiner_id
-
-            )
-
-        )
-
-    )
-
-
-    # --------------------------------------------------
+    examiner_bookings = GradeXBooking.query.join(GradeXSlot,GradeXBooking.slot_id == GradeXSlot.id).filter(db.or_(GradeXBooking.assigned_examiner_id ==examiner_id,db.and_(GradeXBooking.assigned_examiner_id.is_(None),GradeXSlot.examiner_id == examiner_id)))
     # 3. Total Booked Students
-    # --------------------------------------------------
-
-    total_booked_students = examiner_bookings.filter(
-
-        GradeXBooking.status.in_([
-            'Booked',
-            'Completed'
-        ])
-
-    ).with_entities(
-
-        GradeXBooking.user_id
-
-    ).distinct().count()
-
-
-    # --------------------------------------------------
+    total_booked_students = examiner_bookings.filter(GradeXBooking.status.in_(['Booked','Completed'])).with_entities(GradeXBooking.user_id).distinct().count()
     # 4. Pending Evaluations
-    # --------------------------------------------------
-
-    pending_evaluations = examiner_bookings.filter(
-
-        GradeXBooking.status == 'Completed',
-
-        ~GradeXBooking.id.in_(
-
-            db.select(GradeXEvaluation.booking_id)
-
-        )
-
-    ).count()
-
-
-    # --------------------------------------------------
+    pending_evaluations = examiner_bookings.filter(GradeXBooking.status == 'Completed',~GradeXBooking.id.in_(db.select(GradeXEvaluation.booking_id))).count()
     # 5. Upcoming Examinations
-    # --------------------------------------------------
-
-    upcoming_examinations = GradeXExam.query.filter(
-
-        GradeXExam.examiner_id == examiner_id,
-
-        GradeXExam.exam_start_date > today,
-
-        GradeXExam.status == 'Active'
-
-    ).count()
-
-
-    # --------------------------------------------------
+    upcoming_examinations = GradeXExam.query.filter(GradeXExam.examiner_id == examiner_id,GradeXExam.exam_start_date > today,GradeXExam.status == 'Active').count()
     # 6. Completed Evaluations
-    # --------------------------------------------------
-
-    completed_evaluations = GradeXEvaluation.query.filter_by(
-
-        examiner_id=examiner_id,
-
-        status='Submitted'
-
-    ).count()
-
-
-    # --------------------------------------------------
+    completed_evaluations = GradeXEvaluation.query.filter_by(examiner_id=examiner_id,status='Submitted').count()
     # 7. Ongoing Examinations
-    # --------------------------------------------------
-
-    ongoing_examinations = GradeXExam.query.filter(
-
-        GradeXExam.examiner_id == examiner_id,
-
-        GradeXExam.exam_start_date <= today,
-
-        GradeXExam.exam_end_date >= today,
-
-        GradeXExam.status == 'Active'
-
-    ).count()
-
-
-    # --------------------------------------------------
+    ongoing_examinations = GradeXExam.query.filter(GradeXExam.examiner_id == examiner_id,GradeXExam.exam_start_date <= today,GradeXExam.exam_end_date >= today,GradeXExam.status == 'Active').count()
     # 8. Completed Examinations
-    # --------------------------------------------------
-
-    completed_examinations = GradeXExam.query.filter_by(
-
-        examiner_id=examiner_id,
-
-        status='Completed'
-
-    ).count()
-
-
-    # --------------------------------------------------
+    completed_examinations = GradeXExam.query.filter_by(examiner_id=examiner_id,status='Completed').count()
     # 9. Upcoming Examination Details
-    # --------------------------------------------------
-
-    upcoming_exam_records = GradeXExam.query.filter(
-
-        GradeXExam.examiner_id == examiner_id,
-
-        GradeXExam.exam_start_date > today,
-
-        GradeXExam.status == 'Active'
-
-    ).order_by(
-
-        GradeXExam.exam_start_date.asc(),
-
-        GradeXExam.id.asc()
-
-    ).limit(5).all()
-
+    upcoming_exam_records = GradeXExam.query.filter(GradeXExam.examiner_id == examiner_id,GradeXExam.exam_start_date > today,GradeXExam.status == 'Active').order_by(GradeXExam.exam_start_date.asc(),GradeXExam.id.asc()).limit(5).all()
     upcoming_exam_details = []
-
     for exam in upcoming_exam_records:
-
-        course = db.session.get(
-            GradeXCourse,
-            exam.course_id
-        )
-
+        course = db.session.get(GradeXCourse,exam.course_id)
         upcoming_exam_details.append({
-
             'id': exam.id,
-
             'exam_name': exam.exam_name,
-
-            'course_name':
-                course.course_name if course else '',
-
+            'course_name': course.course_name if course else '',
             'exam_type': exam.exam_type,
-
-            'exam_start_date':
-                exam.exam_start_date.isoformat(),
-
-            'exam_end_date':
-                exam.exam_end_date.isoformat(),
-
+            'exam_start_date': exam.exam_start_date.isoformat(),
+            'exam_end_date': exam.exam_end_date.isoformat(),
             'duration': exam.duration,
-
             'max_marks': exam.max_marks,
-
             'slot_open': exam.slot_open,
-
             'booking_open': exam.booking_open,
-
-            'status': exam.status
-
-        })
-
-
-    # --------------------------------------------------
+            'status': exam.status})
     # 10. Return Dashboard Information
-    # --------------------------------------------------
-
     return jsonify(
-
         examiner={
-
             'id': examiner.id,
-
             'name': examiner.name,
-
             'email': examiner.email,
-
-            'department':
-                profile.department if profile else '',
-
-            'phone':
-                profile.phone if profile else '',
-
-            'address':
-                profile.address if profile else '',
-
-            'past_experience':
-                profile.past_experience if profile else ''
-
-        },
-
+            'department': profile.department if profile else '',
+            'phone': profile.phone if profile else '',
+            'address': profile.address if profile else '',
+            'past_experience': profile.past_experience if profile else ''},
         total_examinations=total_examinations,
-
         total_slots=total_slots,
-
         total_booked_students=total_booked_students,
-
         pending_evaluations=pending_evaluations,
-
         upcoming_examinations=upcoming_examinations,
-
         ongoing_examinations=ongoing_examinations,
-
         completed_examinations=completed_examinations,
-
         completed_evaluations=completed_evaluations,
-
-        upcoming_exam_details=upcoming_exam_details
-
-    ), 200
-
-
-# ==================================================
+        upcoming_exam_details=upcoming_exam_details), 200
 # Examiner Assigned Examination Helper Functions
-# ==================================================
-
 def get_assigned_examination(exam_id, examiner_id):
-
-    return GradeXExam.query.filter_by(
-
-        id=exam_id,
-
-        examiner_id=examiner_id
-
-    ).first()
-
-
-# ==================================================
+    return GradeXExam.query.filter_by(id=exam_id,examiner_id=examiner_id).first()
 # Check Slot Creation Permission
-# ==================================================
-
 def check_slot_creation_permission(exam):
-
-    current_datetime = datetime.now(
-
-        timezone(timedelta(hours=5, minutes=30))
-
-    ).replace(tzinfo=None)
-
-
-    # Check examination status
-
+    current_datetime = datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+   # Check examination status
     if exam.status == 'Completed':
-
         return False, 'Examination has been completed'
-
-
     # Check result publication
-
     if exam.results_published:
-
         return False, 'Examination results have been published'
-
-
     # Check course status
-
-    course = db.session.get(
-
-        GradeXCourse,
-
-        exam.course_id
-
-    )
-
+    course = db.session.get(GradeXCourse,exam.course_id)
     if not course or course.status != 'Active':
-
         return False, 'Associated course is inactive'
-
-
     # Check administrator permission
-
     if not exam.slot_open:
-
         return False, 'Slot creation is closed by administrator'
-
-
     # Check booking status
-
     if exam.booking_open:
-
         return False, 'Student booking is currently open'
-
-
     # Check slot creation start time
-
     if current_datetime < exam.slot_create_start_date:
-
         return False, 'Slot creation period has not started'
-
-
     # Check slot creation end time
-
     if current_datetime >= exam.slot_create_end_date:
-
         return False, 'Slot creation period has ended'
-
-
     # Check booking start time
-
     if current_datetime >= exam.booking_start_time:
-
         return False, 'Student booking period has started'
-
-
     return True, 'Slot creation is allowed'
 
-
-# ==================================================
 # Convert Assigned Examination into Dictionary
-# ==================================================
-
 def examiner_exam_to_dict(exam, examiner_id):
-
     # Retrieve course information
-
-    course = db.session.get(
-
-        GradeXCourse,
-
-        exam.course_id
-
-    )
-
-
+    course = db.session.get(GradeXCourse,exam.course_id)
     # Retrieve examination information
-
     exam_data = exam_to_dict(exam)
-
-
     # Retrieve examiner's examination slots
-
-    slots = GradeXSlot.query.filter_by(
-
-        exam_id=exam.id,
-
-        examiner_id=examiner_id
-
-    ).all()
-
-
+    slots = GradeXSlot.query.filter_by(exam_id=exam.id,examiner_id=examiner_id).all()
     # Calculate slot statistics
-
     total_slots = len(slots)
-
-    available_slots = sum(
-
-        1 for slot in slots
-
-        if slot.status == 'Available'
-
-    )
-
-    full_slots = sum(
-
-        1 for slot in slots
-
-        if slot.status == 'Full'
-
-    )
-
+    available_slots = sum(1 for slot in slots if slot.status == 'Available')
+    full_slots = sum(1 for slot in slots if slot.status == 'Full')
     total_capacity = sum(
-
         slot.capacity for slot in slots
-
-        if slot.status in ['Available', 'Full']
-
-    )
-
-
+        if slot.status in ['Available', 'Full'])
     # Retrieve examination bookings
-
-    bookings = GradeXBooking.query.join(
-
-        GradeXSlot,
-
-        GradeXBooking.slot_id == GradeXSlot.id
-
-    ).filter(
-
-        GradeXSlot.exam_id == exam.id,
-
-        db.or_(
-
-            GradeXBooking.assigned_examiner_id ==
-            examiner_id,
-
-            db.and_(
-
-                GradeXBooking.assigned_examiner_id.is_(None),
-
-                GradeXSlot.examiner_id == examiner_id
-
-            )
-
-        )
-
-    )
-
-
-    # Calculate booking statistics
-
-    total_bookings = bookings.filter(
-
-        GradeXBooking.status.in_([
-
-            'Booked',
-
-            'Completed'
-
-        ])
-
-    ).count()
-
-
+    bookings = GradeXBooking.query.join(GradeXSlot,GradeXBooking.slot_id == GradeXSlot.id).filter(GradeXSlot.exam_id == exam.id,db.or_(GradeXBooking.assigned_examiner_id ==examiner_id,db.and_(GradeXBooking.assigned_examiner_id.is_(None),GradeXSlot.examiner_id == examiner_id)))
+   # Calculate booking statistics
+    total_bookings = bookings.filter(GradeXBooking.status.in_(['Booked','Completed'])).count()
     completed_bookings = bookings.filter(GradeXBooking.status == 'Completed').count()
     cancelled_bookings = bookings.filter(GradeXBooking.status == 'Cancelled').count()
-
-
     # Calculate pending evaluations
-
-    pending_evaluations = bookings.filter(
-
-        GradeXBooking.status == 'Completed',
-
-        ~GradeXBooking.id.in_(
-
-            db.select(GradeXEvaluation.booking_id)
-
-        )
-
-    ).count()
-
-
+    pending_evaluations = bookings.filter(GradeXBooking.status == 'Completed',~GradeXBooking.id.in_(db.select(GradeXEvaluation.booking_id))).count()
     # Retrieve examination rubric statistics
-
-    total_questions = GradeXQuestion.query.filter_by(
-
-        exam_id=exam.id
-
-    ).count()
-
-
-    total_marks, total_weightage = get_rubric_totals(
-
-        exam.id
-
-    )
-
-
+    total_questions = GradeXQuestion.query.filter_by(exam_id=exam.id).count()
+    total_marks, total_weightage = get_rubric_totals(exam.id)
     # Check whether examiner can create slots
-
-    can_create_slots, slot_creation_message = (
-
-        check_slot_creation_permission(exam)
-
-    )
-
-
+    can_create_slots, slot_creation_message = (check_slot_creation_permission(exam))
     # Add examiner-specific examination details
-
     exam_data.update({
-
-        'course_code':
-
-            course.course_code if course else '',
-
-        'course_status':
-
-            course.status if course else '',
-
+        'course_code': course.course_code if course else '',
+        'course_status': course.status if course else '',
         'total_slots': total_slots,
-
         'available_slots': available_slots,
-
         'full_slots': full_slots,
-
         'total_capacity': total_capacity,
-
         'total_bookings': total_bookings,
-
         'completed_bookings': completed_bookings,
-
         'cancelled_bookings': cancelled_bookings,
-
         'pending_evaluations': pending_evaluations,
-
         'total_questions': total_questions,
-
         'total_rubric_marks': total_marks,
-
         'total_rubric_weightage': total_weightage,
-
-        'rubric_complete': (
-
-            total_marks == exam.max_marks and
-
-            total_weightage == 100
-
-        ),
-
+        'rubric_complete': (total_marks == exam.max_marks and total_weightage == 100),
         'can_create_slots': can_create_slots,
-
-        'slot_creation_message': slot_creation_message
-
-    })
-
+        'slot_creation_message': slot_creation_message})
     return exam_data
 
-
-# ==================================================
 # Get All Assigned Examinations
-# ==================================================
-
 @app.get('/api/examiner/examinations')
 @examiner_required
 def get_assigned_examinations():
-
     examiner_id = int(get_jwt_identity())
+    examinations = GradeXExam.query.filter_by(examiner_id=examiner_id).order_by(GradeXExam.exam_start_date.asc(),GradeXExam.id.asc()).all()
+    return jsonify([examiner_exam_to_dict(exam, examiner_id) for exam in examinations]), 200
 
-    examinations = GradeXExam.query.filter_by(
-
-        examiner_id=examiner_id
-
-    ).order_by(
-
-        GradeXExam.exam_start_date.asc(),
-
-        GradeXExam.id.asc()
-
-    ).all()
-
-    return jsonify([
-
-        examiner_exam_to_dict(exam, examiner_id)
-
-        for exam in examinations
-
-    ]), 200
-
-
-# ==================================================
 # Get Individual Assigned Examination
-# ==================================================
-
 @app.get('/api/examiner/examinations/<int:exam_id>')
 @examiner_required
 def get_assigned_examination_details(exam_id):
-
     examiner_id = int(get_jwt_identity())
-
-    exam = get_assigned_examination(
-
-        exam_id,
-
-        examiner_id
-
-    )
-
+    exam = get_assigned_examination(exam_id,examiner_id)
     if not exam:
+        return jsonify(message='Assigned examination not found'), 404
+    return jsonify(examiner_exam_to_dict(exam, examiner_id)), 200
 
-        return jsonify(
-
-            message='Assigned examination not found'
-
-        ), 404
-
-    return jsonify(
-
-        examiner_exam_to_dict(exam, examiner_id)
-
-    ), 200
-
-
-# ==================================================
 # Get Assigned Examination Rubrics
-# ==================================================
-
 @app.get('/api/examiner/examinations/<int:exam_id>/rubrics')
 @examiner_required
 def get_examiner_examination_rubrics(exam_id):
-
     examiner_id = int(get_jwt_identity())
-
-    exam = get_assigned_examination(
-
-        exam_id,
-
-        examiner_id
-
-    )
-
+    exam = get_assigned_examination(exam_id,examiner_id)
     if not exam:
-
-        return jsonify(
-
-            message='Assigned examination not found'
-
-        ), 404
-
-
+        return jsonify(message='Assigned examination not found'), 404
     # Retrieve examination rubric questions
-
-    questions = GradeXQuestion.query.filter_by(
-
-        exam_id=exam.id
-
-    ).order_by(
-
-        GradeXQuestion.id.asc()
-
-    ).all()
-
-
+    questions = GradeXQuestion.query.filter_by(exam_id=exam.id).order_by(GradeXQuestion.id.asc()).all()
     # Calculate total marks and weightage
-
-    total_marks, total_weightage = get_rubric_totals(
-
-        exam.id
-
-    )
-
-
+    total_marks, total_weightage = get_rubric_totals(exam.id)
     return jsonify(
-
         exam_id=exam.id,
-
         exam_name=exam.exam_name,
-
         max_marks=exam.max_marks,
-
         total_questions=len(questions),
-
         total_marks=total_marks,
-
         total_weightage=total_weightage,
+        rubric_complete=(total_marks == exam.max_marks and total_weightage == 100),
+        questions=[rubric_to_dict(question) for question in questions]), 200
 
-        rubric_complete=(
+# Examiner Slot Management Helper Functions
+def slot_to_dict(slot):
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    examiner = db.session.get(GradeXUser,slot.examiner_id)
+    course = (db.session.get(GradeXCourse, exam.course_id) if exam else None)
+    # Count bookings occupying the slot
+    booked_count = GradeXBooking.query.filter(
+        GradeXBooking.slot_id == slot.id,
+        GradeXBooking.status.in_(['Booked','Completed'])).count()
+    # Check whether any booking history exists
+    has_bookings = GradeXBooking.query.filter_by(slot_id=slot.id).first() is not None
+    # Check slot modification permission
+    can_modify = False
+    modification_message = 'Examination not found'
+    if exam:
+        can_modify, modification_message = (check_slot_creation_permission(exam))
+    if has_bookings:
+        can_modify = False
+        modification_message = ('Slot has associated booking records')
+    return {
+        'id': slot.id,
+        'exam_id': slot.exam_id,
+        'exam_name': exam.exam_name if exam else '',
+        'course_name': course.course_name if course else '',
+        'examiner_id': slot.examiner_id,
+        'examiner_name': examiner.name if examiner else '',
+        'slot_date': slot.slot_date.isoformat(),
+        'slot_time': slot.slot_time.isoformat(),
+        'end_time': slot.end_time.isoformat(),
+        'capacity': slot.capacity,
+        'booked_count': booked_count,
+        'available_seats': max(slot.capacity - booked_count,0),
+        'meeting_link': slot.meeting_link,
+        'status': slot.status,
+        'can_modify': can_modify,
+        'modification_message': modification_message
+    }
 
-            total_marks == exam.max_marks and
+# Validate Slot Details
+def validate_slot(data, exam):
+    if not isinstance(data, dict):
+        return None, 'Invalid request data'
+    slot_date_value = data.get('slot_date')
+    slot_time_value = data.get('slot_time')
+    end_time_value = data.get('end_time')
+    capacity = data.get('capacity')
+    meeting_link = data.get('meeting_link', '')
+   # Validate date and time input types
+    if not all(isinstance(value, str)
+        for value in [slot_date_value, slot_time_value, end_time_value]):
+        return None, 'Slot date and times are required'
+    # Convert strings into Python date and time objects
+    try:
+        slot_date = date.fromisoformat(slot_date_value)
+        slot_time = time.fromisoformat(slot_time_value)
+        end_time = time.fromisoformat(end_time_value)
+    except ValueError:
+        return None, 'Invalid slot date or time format'
+    # Reject timezone-aware input
+    if (slot_time.tzinfo is not None or end_time.tzinfo is not None):
+        return None, 'Enter slot times in IST'
+    # Use minute-level scheduling
+    if (slot_time.second != 0 or slot_time.microsecond != 0 or end_time.second != 0 or end_time.microsecond != 0):
+        return None, 'Slot times must use whole minutes'
+    # Validate examination date range
+    if not (exam.exam_start_date <= slot_date<= exam.exam_end_date):
+        return None, ('Slot date must be within the examination period')
+    # Validate slot starting and ending times
+    if end_time <= slot_time:
+        return None, ('End time must be later than start time')
+    # Convert date and time into datetime objects
+    start_datetime = datetime.combine(slot_date,slot_time)
+    end_datetime = datetime.combine(slot_date,end_time)
+    # Calculate slot duration
+    slot_duration = (end_datetime - start_datetime).total_seconds() / 60
+    if slot_duration != exam.duration:
+        return None, (f'Slot duration must be {exam.duration} minutes')
+    # Prevent creation of past slots
+    current_datetime = datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+    if start_datetime <= current_datetime:
+        return None, 'Slot must be scheduled in the future'
+    # Validate capacity
+    if type(capacity) is not int or capacity <= 0:
+        return None, 'Capacity must be a positive integer'
+    # Validate meeting link
+    if not isinstance(meeting_link, str):
+        return None, 'Invalid meeting link'
+    meeting_link = meeting_link.strip()
+    if len(meeting_link) > 500:
+        return None, 'Meeting link is too long'
+    if meeting_link:
+        try:
+            parsed_link = urlparse(meeting_link)
+            valid_link = (parsed_link.scheme in ['http', 'https'] and bool(parsed_link.hostname) and not any(character.isspace() for character in meeting_link))
+        except ValueError:
+            valid_link = False
+        if not valid_link:
+            return None, 'Enter a valid HTTP or HTTPS meeting link'
+    # Return validated data
+    return {
+        'slot_date': slot_date,
+        'slot_time': slot_time,
+        'end_time': end_time,
+        'capacity': capacity,
+        'meeting_link': meeting_link}, None
 
-            total_weightage == 100
+# Check Overlapping Examiner Slots
+def check_slot_overlap(examiner_id, slot_date, slot_time, end_time, exclude_slot_id=None):
+    query = GradeXSlot.query.filter(GradeXSlot.examiner_id == examiner_id,GradeXSlot.slot_date == slot_date,GradeXSlot.slot_time < end_time,GradeXSlot.end_time > slot_time)
+    # Exclude current slot during editing
+    if exclude_slot_id is not None:
+        query = query.filter(GradeXSlot.id != exclude_slot_id)
+    return query.first()
 
-        ),
+# Get All Examiner Slots
+@app.get('/api/examiner/slots')
+@examiner_required
+def get_examiner_slots():
+    examiner_id = int(get_jwt_identity())
+    slots = GradeXSlot.query.filter_by(examiner_id=examiner_id).order_by(GradeXSlot.slot_date.asc(),GradeXSlot.slot_time.asc()).all()
+    return jsonify([slot_to_dict(slot) for slot in slots]), 200
 
-        questions=[
+# Get Slots for an Assigned Examination
+@app.get('/api/examiner/examinations/<int:exam_id>/slots')
+@examiner_required
+def get_examination_slots(exam_id):
+    examiner_id = int(get_jwt_identity())
+    exam = get_assigned_examination(exam_id, examiner_id)
+    if not exam:
+        return jsonify(message='Assigned examination not found'), 404
+    slots = GradeXSlot.query.filter_by(
+        exam_id=exam_id,
+        examiner_id=examiner_id).order_by(GradeXSlot.slot_date.asc(),GradeXSlot.slot_time.asc()).all()
+    can_create_slots, permission_message = (check_slot_creation_permission(exam))
+    return jsonify(
+        exam_id=exam.id,
+        exam_name=exam.exam_name,
+        duration=exam.duration,
+        exam_start_date=exam.exam_start_date.isoformat(),
+        exam_end_date=exam.exam_end_date.isoformat(),
+        can_create_slots=can_create_slots,
+        slot_creation_message=permission_message,
+        total_slots=len(slots),
+        slots=[slot_to_dict(slot) for slot in slots]), 200
 
-            rubric_to_dict(question)
+# Create Examination Slot
+@app.post('/api/examiner/examinations/<int:exam_id>/slots')
+@examiner_required
+def create_examiner_slot(exam_id):
+    examiner_id = int(get_jwt_identity())
+    exam = get_assigned_examination(exam_id,examiner_id)
+    if not exam:
+        return jsonify(message='Assigned examination not found'), 404
+    # Check slot creation permission
+    allowed, permission_message = (check_slot_creation_permission(exam))
+    if not allowed:
+        return jsonify(message=permission_message), 409
+    # Validate submitted data
+    data = request.get_json(silent=True)
+    validated_data, error = validate_slot(data,exam)
+    if error:
+        return jsonify(message=error), 400
+    # Check overlapping slots
+    overlapping_slot = check_slot_overlap(examiner_id,validated_data['slot_date'],validated_data['slot_time'],validated_data['end_time'])
+    if overlapping_slot:
+        return jsonify(message='Slot overlaps with an existing examiner slot'), 409
+    # Create new slot
+    slot = GradeXSlot(exam_id=exam.id, examiner_id=examiner_id, status='Available', **validated_data)
+    try:
+        db.session.add(slot)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Unable to create slot due to conflicting data'), 409
+    return jsonify(
+         message='Slot created successfully',slot=slot_to_dict(slot)), 201
 
-            for question in questions
+# Update Examination Slot
+@app.put('/api/examiner/slots/<int:slot_id>')
+@examiner_required
+def update_examiner_slot(slot_id):
+    examiner_id = int(get_jwt_identity())
+    slot = GradeXSlot.query.filter_by(id=slot_id,examiner_id=examiner_id).first()
+    if not slot:
+        return jsonify(message='Slot not found'), 404
+    exam = get_assigned_examination(slot.exam_id,examiner_id)
+    if not exam:
+        return jsonify(message='Assigned examination not found'), 404
+    # Check slot modification permission
+    allowed, permission_message = (check_slot_creation_permission(exam))
+    if not allowed:
+        return jsonify(message=permission_message), 409
+    # Prevent modification of booked slots
+    existing_booking = GradeXBooking.query.filter_by(slot_id=slot.id).first()
+    if existing_booking:
+        return jsonify(message='Cannot modify a slot with booking records'), 409
+    # Validate updated data
+    data = request.get_json(silent=True)
+    validated_data, error = validate_slot(data,exam)
+    if error:
+        return jsonify(message=error), 400
+    # Check overlap excluding current slot
+    overlapping_slot = check_slot_overlap(examiner_id,validated_data['slot_date'],validated_data['slot_time'],validated_data['end_time'],exclude_slot_id=slot.id)
+    if overlapping_slot:
+        return jsonify(message='Slot overlaps with an existing examiner slot'), 409
+    # Update slot details
+    slot.slot_date = validated_data['slot_date']
+    slot.slot_time = validated_data['slot_time']
+    slot.end_time = validated_data['end_time']
+    slot.capacity = validated_data['capacity']
+    slot.meeting_link = validated_data['meeting_link']
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Unable to update slot due to conflicting data'), 409
+    return jsonify(message='Slot updated successfully',slot=slot_to_dict(slot)), 200
 
-        ]
-
-    ), 200
-
+# Delete Examination Slot
+@app.delete('/api/examiner/slots/<int:slot_id>')
+@examiner_required
+def delete_examiner_slot(slot_id):
+    examiner_id = int(get_jwt_identity())
+    slot = GradeXSlot.query.filter_by(id=slot_id,examiner_id=examiner_id).first()
+    if not slot:
+        return jsonify(message='Slot not found'), 404
+    exam = get_assigned_examination(slot.exam_id,examiner_id)
+    if not exam:
+        return jsonify(message='Assigned examination not found'), 404
+    # Check slot deletion permission
+    allowed, permission_message = (check_slot_creation_permission(exam))
+    if not allowed:
+        return jsonify(message=permission_message), 409
+    # Preserve booking history
+    existing_booking = GradeXBooking.query.filter_by(slot_id=slot.id).first()
+    if existing_booking:
+       return jsonify(message='Cannot delete a slot with booking records'), 409
+    try:
+        db.session.delete(slot)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Unable to delete slot'), 409
+    return jsonify(message='Slot deleted successfully'), 200
 
 # Database and Admin Initialization
 if __name__ == '__main__':
