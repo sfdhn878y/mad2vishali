@@ -1678,6 +1678,162 @@ def delete_examiner_slot(slot_id):
         return jsonify(message='Unable to delete slot'), 409
     return jsonify(message='Slot deleted successfully'), 200
 
+# Examiner Booked Students Helper Functions
+def get_examiner_booking_query(examiner_id):
+    return GradeXBooking.query.join(GradeXSlot,GradeXBooking.slot_id == GradeXSlot.id).filter(db.or_(GradeXBooking.assigned_examiner_id ==examiner_id,db.and_(GradeXBooking.assigned_examiner_id.is_(None),GradeXSlot.examiner_id == examiner_id)))
+# Retrieve Individual Examiner Booking
+def get_examiner_booking(booking_id, examiner_id):
+    return get_examiner_booking_query(examiner_id).filter(GradeXBooking.id == booking_id).first()
+# Check Examination Completion Permission
+def check_booking_completion_permission(booking):
+    if booking.status == 'Cancelled':
+        return False, 'Booking has been cancelled'
+    if booking.status == 'Completed':
+        return False, 'Examination is already completed'
+    if booking.status != 'Booked':
+        return False, 'Invalid booking status'
+    slot = db.session.get(GradeXSlot,booking.slot_id)
+    if not slot:
+        return False, 'Examination slot not found'
+    exam = db.session.get(GradeXExam,slot.exam_id)
+    if not exam:
+        return False, 'Examination not found'
+    if exam.results_published:
+        return False, 'Examination results have been published'
+    if exam.status != 'Active':
+        return False, 'Examination is not active'
+    # Current Indian Standard Time
+    current_datetime = datetime.now(
+        timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+    # Calculate scheduled examination ending time
+    slot_end_datetime = datetime.combine(slot.slot_date,slot.end_time)
+    # Prevent premature completion
+    if current_datetime < slot_end_datetime:
+        return False, 'Scheduled examination has not ended'
+    return True, 'Examination can be marked as completed'
+
+# Convert Booking into Dictionary
+def examiner_booking_to_dict(booking):
+    student = db.session.get(GradeXUser, booking.user_id)
+    profile = GradeXUserProfile.query.filter_by(user_id=booking.user_id).first()
+    slot = db.session.get(GradeXSlot,booking.slot_id)
+    exam = (db.session.get(GradeXExam, slot.exam_id)if slot else None)
+    course = (db.session.get(GradeXCourse, exam.course_id) if exam else None)
+    # Identify the effective assigned examiner
+    effective_examiner_id = (booking.assigned_examiner_id if booking.assigned_examiner_id is not None else slot.examiner_id if slot else None)
+    examiner = (db.session.get(GradeXUser, effective_examiner_id) if effective_examiner_id is not None else None)
+    # Retrieve evaluation details
+    evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id).first()
+    # Determine evaluation status
+    if evaluation and evaluation.status == 'Submitted':
+        evaluation_status = 'Evaluated'
+    elif booking.status == 'Completed':
+        evaluation_status = 'Pending'
+    else:
+        evaluation_status = 'Not Applicable'
+    # Check completion permission
+    can_complete, completion_message = (check_booking_completion_permission(booking))
+    return {
+        'id': booking.id,
+        'student_id': booking.user_id,
+        'student_name': student.name if student else '',
+        'student_email': student.email if student else '',
+        'student_phone': profile.phone if profile else '',
+        'student_is_blocked': (student.is_blocked if student else False),
+        'exam_id': exam.id if exam else None,
+        'exam_name': exam.exam_name if exam else '',
+        'exam_type': exam.exam_type if exam else '',
+        'exam_status': exam.status if exam else '',
+        'course_id': course.id if course else None,
+        'course_code': course.course_code if course else '',
+        'course_name': course.course_name if course else '',
+        'max_marks': exam.max_marks if exam else 0,
+        'slot_id': booking.slot_id,
+        'slot_date': (slot.slot_date.isoformat() if slot else None),
+        'slot_time': (slot.slot_time.isoformat() if slot else None),
+        'end_time': (slot.end_time.isoformat() if slot else None),
+        'meeting_link': slot.meeting_link if slot else '',
+        'examiner_id': effective_examiner_id,
+        'examiner_name': examiner.name if examiner else '',
+        'booking_date': (booking.booking_date.isoformat() if booking.booking_date else None),
+        'booking_status': booking.status,
+        'evaluation_status': evaluation_status,
+        'evaluation_id': (evaluation.id if evaluation else None),
+        'total_marks': (evaluation.total_marks if evaluation else None),
+        'results_published': (exam.results_published if exam else False),
+        'can_complete': can_complete,
+        'completion_message': completion_message}
+
+# Get All Booked Students
+@app.get('/api/examiner/bookings')
+@examiner_required
+def get_examiner_bookings():
+    examiner_id = int(get_jwt_identity())
+    # Optional filter parameters
+    exam_id = request.args.get('exam_id')
+    slot_id = request.args.get('slot_id')
+    booking_status = request.args.get('status')
+    # Validate filter parameters
+    try:
+        if exam_id is not None:
+            exam_id = int(exam_id)
+            if exam_id <= 0:
+                raise ValueError
+        if slot_id is not None:
+            slot_id = int(slot_id)
+            if slot_id <= 0:
+                raise ValueError
+    except ValueError:
+        return jsonify(message='Invalid examination or slot ID'), 400
+    if booking_status is not None:
+        if booking_status not in ['Booked', 'Completed', 'Cancelled']:
+            return jsonify(message='Invalid booking status'), 400
+   # Retrieve examiner-specific bookings
+    query = get_examiner_booking_query(examiner_id)
+    # Apply examination filter
+    if exam_id is not None:
+        query = query.filter(GradeXSlot.exam_id == exam_id)
+    # Apply slot filter
+    if slot_id is not None:
+        query = query.filter(GradeXBooking.slot_id == slot_id)
+    # Apply booking status filter
+    if booking_status is not None:
+        query = query.filter(GradeXBooking.status == booking_status)
+    # Sort bookings by examination schedule
+    bookings = query.order_by(GradeXSlot.slot_date.asc(),GradeXSlot.slot_time.asc(),GradeXBooking.id.asc()).all()
+    return jsonify([examiner_booking_to_dict(booking) for booking in bookings]), 200
+
+# Get Individual Booking Details
+@app.get('/api/examiner/bookings/<int:booking_id>')
+@examiner_required
+def get_examiner_booking_details(booking_id):
+    examiner_id = int(get_jwt_identity())
+    booking = get_examiner_booking(booking_id, examiner_id)
+    if not booking:
+        return jsonify(message='Booking not found'), 404
+    return jsonify(examiner_booking_to_dict(booking)), 200
+
+# Mark Student Examination as Completed
+@app.patch('/api/examiner/bookings/<int:booking_id>/complete')
+@examiner_required
+def complete_examiner_booking(booking_id):
+    examiner_id = int(get_jwt_identity())
+    booking = get_examiner_booking(booking_id,examiner_id)
+    if not booking:
+        return jsonify(message='Booking not found'), 404
+    # Validate examination completion permission
+    allowed, completion_message = (check_booking_completion_permission(booking))
+    if not allowed:
+        return jsonify(message=completion_message), 409
+    # Update booking status
+    booking.status = 'Completed'
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Unable to complete examination booking'), 409
+    return jsonify(message='Student examination marked as completed',booking=examiner_booking_to_dict(booking)), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
