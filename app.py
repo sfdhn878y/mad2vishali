@@ -3248,6 +3248,235 @@ def cancel_student_booking(booking_id):
         app.logger.exception('Unexpected booking cancellation error')
         return jsonify(message='Unable to cancel booking'), 500
 
+
+
+# STUDENT RESULTS MANAGEMENT
+# Retrieve Completed Student Bookings
+def get_student_result_query(student_id):
+    return (GradeXBooking.query.join(GradeXSlot,GradeXBooking.slot_id == GradeXSlot.id)
+        .join(GradeXExam,GradeXSlot.exam_id == GradeXExam.id)
+        .filter(GradeXBooking.user_id == student_id,GradeXBooking.status == 'Completed'))
+# Retrieve Published Student Results
+def get_student_published_result_query(student_id):
+    return (get_student_result_query(student_id)
+        .join(GradeXEvaluation, GradeXEvaluation.booking_id == GradeXBooking.id)
+        .filter(GradeXExam.results_published.is_(True), GradeXEvaluation.status == 'Submitted', GradeXEvaluation.student_id == student_id))
+# Calculate Result Percentage
+def calculate_student_result_percentage(total_marks, max_marks):
+    if max_marks <= 0:
+        return 0.0
+    return round((total_marks / max_marks) * 100, 2)
+# Convert Published Result into Dictionary
+def student_result_to_dict(booking):
+    slot = db.session.get(GradeXSlot, booking.slot_id)
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    course = db.session.get(GradeXCourse, exam.course_id)
+    evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id, student_id=booking.user_id, status='Submitted').first()
+    # Never serialize unpublished marks
+    if not exam.results_published or not evaluation:
+        return None
+    examiner = db.session.get(GradeXUser, evaluation.examiner_id)
+    percentage = calculate_student_result_percentage(evaluation.total_marks, exam.max_marks)
+    return {
+        'booking_id': booking.id,
+        'exam_id': exam.id,
+        'exam_name': exam.exam_name,
+        'exam_type': exam.exam_type,
+        'course_id': course.id,
+        'course_code': course.course_code,
+        'course_name': course.course_name,
+        'examiner_id': evaluation.examiner_id,
+        'examiner_name': (examiner.name if examiner else 'Unavailable'),
+        'exam_date': slot.slot_date.isoformat(),
+        'slot_time': slot.slot_time.isoformat(),
+        'end_time': slot.end_time.isoformat(),
+        'duration': exam.duration,
+        'total_marks': evaluation.total_marks,
+        'max_marks': exam.max_marks,
+        'percentage': percentage,
+        'remarks': evaluation.remarks or '',
+        'evaluation_date': (evaluation.evaluation_date.isoformat() if evaluation.evaluation_date else None),
+        'booking_status': booking.status,
+        'evaluation_status': 'Published',
+        'results_published': True}
+
+# GET ALL PUBLISHED STUDENT RESULTS
+@app.route('/api/student/results', methods=['GET'])
+@student_required
+def get_student_results():
+    student_id = int(get_jwt_identity())
+    search = request.args.get('search', '').strip()
+    course_id = request.args.get('course_id', '').strip()
+    exam_type = request.args.get('exam_type','').strip()
+    query = get_student_published_result_query(student_id).join(GradeXCourse,GradeXExam.course_id == GradeXCourse.id)
+    # Search Examination or Course
+    if search:
+        search_value = f'%{search}%'
+        query = query.filter(GradeXExam.exam_name.ilike(search_value) | GradeXCourse.course_name.ilike(search_value) | GradeXCourse.course_code.ilike(search_value))
+    # Filter by Course
+    if course_id:
+        if not course_id.isdigit() or int(course_id) <= 0:
+            return jsonify({'message': 'Invalid course ID.'}), 400
+        query = query.filter(GradeXExam.course_id == int(course_id))
+    # Filter by Examination Type
+    if exam_type:
+        query = query.filter(GradeXExam.exam_type.ilike(exam_type))
+    bookings = query.order_by(GradeXEvaluation.evaluation_date.desc(), GradeXBooking.id.desc()).all()
+    results = []
+    for booking in bookings:
+        result = student_result_to_dict(booking)
+        if result is not None:
+            results.append(result)
+    return jsonify(results), 200
+
+# GET STUDENT RESULT STATISTICS
+@app.route('/api/student/results/statistics', methods=['GET'])
+@student_required
+def get_student_result_statistics():
+    student_id = int(get_jwt_identity())
+    completed_bookings = get_student_result_query(student_id).all()
+    published_results = []
+    pending_evaluations = 0
+    unpublished_results = 0
+    for booking in completed_bookings:
+        slot = db.session.get(GradeXSlot, booking.slot_id)
+        exam = db.session.get(GradeXExam,slot.exam_id)
+        evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id, student_id=student_id, status='Submitted').first()
+        # Examiner Has Not Completed Evaluation
+        if not evaluation:
+            pending_evaluations += 1
+            continue
+       # Evaluation Completed but Not Published
+        if not exam.results_published:
+            unpublished_results += 1
+            continue
+        result = student_result_to_dict(booking)
+        if result is not None:
+            published_results.append(result)
+    # Calculate Published Performance Only
+    percentages = [result['percentage'] for result in published_results]
+    total_marks_obtained = sum(result['total_marks'] for result in published_results)
+    total_max_marks = sum(result['max_marks'] for result in published_results)
+    average_percentage = (round(sum(percentages) / len(percentages), 2) if percentages else None)
+    overall_percentage = (
+        calculate_student_result_percentage(total_marks_obtained, total_max_marks) if total_max_marks > 0 else None)
+    highest_percentage = (max(percentages)if percentages else None)
+    lowest_percentage = (min(percentages) if percentages else None)
+    total_courses = len({result['course_id'] for result in published_results})
+    return jsonify({
+        'total_completed_examinations': len(completed_bookings),
+        'published_results': len(published_results),
+        'pending_evaluations': pending_evaluations,
+        'unpublished_results': unpublished_results,
+        'total_courses': total_courses,
+        'total_marks_obtained': total_marks_obtained,
+        'total_max_marks': total_max_marks,
+        'average_percentage': average_percentage,
+        'overall_percentage': overall_percentage,
+        'highest_percentage': highest_percentage,
+        'lowest_percentage': lowest_percentage}), 200
+
+# GET RESULT FILTER OPTIONS
+@app.route('/api/student/results/filters',methods=['GET'])
+@student_required
+def get_student_result_filters():
+    student_id = int(get_jwt_identity())
+    bookings = get_student_published_result_query(student_id).all()
+    courses = {}
+    exam_types = set()
+    for booking in bookings:
+        slot = db.session.get(GradeXSlot,booking.slot_id)
+        exam = db.session.get(GradeXExam,slot.exam_id)
+        course = db.session.get(GradeXCourse,exam.course_id)
+        courses[course.id] = {'id': course.id, 'course_code': course.course_code, 'course_name': course.course_name}
+        exam_types.add(exam.exam_type)
+    course_list = sorted(courses.values(),key=lambda course: course['course_name'].lower())
+    return jsonify({'courses': course_list,'exam_types': sorted(exam_types)}), 200
+
+# GET PENDING STUDENT RESULTS
+@app.route('/api/student/results/pending',methods=['GET'])
+@student_required
+def get_student_pending_results():
+    student_id = int(get_jwt_identity())
+    bookings = get_student_result_query(student_id).order_by(GradeXSlot.slot_date.desc(),GradeXSlot.slot_time.desc()).all()
+    pending_results = []
+    for booking in bookings:
+        slot = db.session.get(GradeXSlot,booking.slot_id)
+        exam = db.session.get(GradeXExam,slot.exam_id)
+        course = db.session.get(GradeXCourse,exam.course_id)
+        evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id, student_id=student_id, status='Submitted').first()
+        if evaluation and exam.results_published:
+            continue
+        if not evaluation:
+            evaluation_status = 'Pending Evaluation'
+            message = ('Your examination is completed. ' 'The examiner has not submitted the evaluation.')
+        else:
+            evaluation_status = 'Awaiting Publication'
+            message = ('Your evaluation is completed. ' 'Results will be available after publication.')
+        examiner_id = (booking.assigned_examiner_id or slot.examiner_id)
+        examiner = db.session.get(GradeXUser, examiner_id)
+        # Do not include marks, percentage or remarks
+        pending_results.append({
+            'booking_id': booking.id,
+            'exam_id': exam.id,
+            'exam_name': exam.exam_name,
+            'exam_type': exam.exam_type,
+            'course_id': course.id,
+            'course_code': course.course_code,
+            'course_name': course.course_name,
+            'examiner_name': (examiner.name if examiner else 'Unavailable'),
+            'exam_date': slot.slot_date.isoformat(),
+            'booking_status': booking.status,
+            'evaluation_status': evaluation_status,
+            'message': message,
+            'result_available': False})
+    return jsonify(pending_results), 200
+
+# GET INDIVIDUAL PUBLISHED RESULT
+@app.route('/api/student/results/<int:booking_id>', methods=['GET'])
+@student_required
+def get_student_result_details(booking_id):
+    student_id = int(get_jwt_identity())
+    # Verify Booking Ownership
+    booking = GradeXBooking.query.filter_by(id=booking_id, user_id=student_id).first()
+    if not booking:
+        return jsonify({'message': 'Result not found.'}), 404
+    # Verify Examination Completion
+    if booking.status != 'Completed':
+        return jsonify({'message': ('Results are available only for ' 'completed examinations.')}), 409
+    slot = db.session.get(GradeXSlot, booking.slot_id)
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    # Verify Evaluation
+    evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id, student_id=student_id, status='Submitted').first()
+    if not evaluation:
+        return jsonify({'message': 'Evaluation is still pending.'}), 409
+    # Verify Publication
+    if not exam.results_published:
+        return jsonify({'message': ('Results have not been published yet.')}), 409
+    result = student_result_to_dict(booking)
+    # Retrieve Examination Rubric
+    questions = GradeXQuestion.query.filter_by(exam_id=exam.id).order_by(GradeXQuestion.id.asc()).all()
+    # Retrieve Marks Awarded to Student
+    marks = GradeXMark.query.filter_by(booking_id=booking.id).all()
+    marks_by_question = {mark.question_id: mark.marks for mark in marks}
+    rubric_results = []
+    for question in questions:
+        awarded_marks = marks_by_question.get(question.id)
+        percentage = (calculate_student_result_percentage(awarded_marks, question.marks) if awarded_marks is not None else None)
+        rubric_results.append({
+            'question_id': question.id,
+            'question': question.question,
+            'description': question.description or '',
+            'max_marks': question.marks,
+            'weightage': question.weightage,
+            'awarded_marks': awarded_marks,
+            'percentage': percentage})
+    return jsonify({
+        'result': result,
+        'rubric_results': rubric_results,
+        'total_questions': len(questions),
+        'evaluated_questions': sum(1 for question in rubric_results if question['awarded_marks'] is not None),'read_only': True}), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
