@@ -2366,6 +2366,233 @@ def change_examiner_password():
         return jsonify(message='Unable to change password'), 409
     return jsonify({'message': 'Password changed successfully. Please log in again.'}), 200
 
+# Student Authorization Decorator
+def student_required(function):
+    @wraps(function)
+    @jwt_required()
+    def wrapper(*args, **kwargs):
+        try:
+            student_id = int(get_jwt_identity())
+        except (ValueError, TypeError):
+            return jsonify(message='Invalid student identity'), 401
+        user = db.session.get(GradeXUser,student_id)
+        if (not user or user.role != 'student' or user.is_blocked):
+            return jsonify(message='Student access required'), 403
+        return function(*args, **kwargs)
+    return wrapper
+
+# Student Profile Serialization
+def student_profile_to_dict(user, profile):
+    return {
+        'id': user.id,
+        'name': user.name,
+        'email': user.email,
+        'role': user.role,
+        'is_blocked': user.is_blocked,
+        'phone': (profile.phone or '' if profile else ''),
+        'address': (profile.address or '' if profile else ''),
+        'past_experience': (profile.past_experience or '' if profile else '')}
+
+# Get Current Indian Standard Time
+def student_current_ist():
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+# Get Student Available Examinations
+def get_student_available_exam_query():
+    now = student_current_ist()
+    return (GradeXExam.query.join(GradeXCourse,GradeXExam.course_id == GradeXCourse.id)
+        .join(GradeXUser,GradeXExam.examiner_id == GradeXUser.id)
+        .filter(
+            GradeXExam.status == 'Active',
+            GradeXExam.booking_open.is_(True),
+            GradeXExam.results_published.is_(False),
+            GradeXExam.booking_start_time <= now,
+            GradeXExam.booking_end_time > now,
+            GradeXExam.exam_end_date >= now.date(),
+            GradeXCourse.status == 'Active',
+            GradeXUser.role == 'examiner',
+            GradeXUser.is_blocked.is_(False)))
+# Get Student Active Examination IDs
+def get_student_booked_exam_ids(student_id):
+    bookings = (db.session.query(GradeXSlot.exam_id).join(GradeXBooking,GradeXBooking.slot_id == GradeXSlot.id).filter(GradeXBooking.user_id == student_id,GradeXBooking.status.in_(['Booked','Completed'])).distinct().all())
+    return {exam_id for (exam_id,) in bookings}
+# Get Available Slots for Student
+def get_student_bookable_slots(exam_id):
+    now = student_current_ist()
+    slots = GradeXSlot.query.filter_by(exam_id=exam_id,status='Available').order_by(GradeXSlot.slot_date,GradeXSlot.slot_time).all()
+    available_slots = []
+    for slot in slots:
+        # Exclude past examination slots
+        slot_start = datetime.combine(slot.slot_date,slot.slot_time)
+        if slot_start <= now:
+            continue
+        # Verify assigned examiner account
+        examiner = db.session.get(GradeXUser,slot.examiner_id)
+        if (not examiner or examiner.role != 'examiner' or examiner.is_blocked):
+            continue
+        # Count occupied seats
+        booked_count = GradeXBooking.query.filter(GradeXBooking.slot_id == slot.id,GradeXBooking.status.in_(['Booked', 'Completed'])).count()
+        if booked_count < slot.capacity:
+            available_slots.append(slot)
+    return available_slots
+
+# Serialize Student Dashboard Booking
+def student_dashboard_booking_to_dict(booking):
+    slot = db.session.get(GradeXSlot, booking.slot_id)
+    exam = (db.session.get(GradeXExam,slot.exam_id) if slot else None)
+    course = (db.session.get(GradeXCourse,exam.course_id)if exam else None)
+    # Use reassigned examiner when available
+    examiner_id = (booking.assigned_examiner_id if booking.assigned_examiner_id is not None else slot.examiner_id if slot else None)
+    examiner = (db.session.get(GradeXUser, examiner_id)if examiner_id is not None else None)
+    return {
+        'id': booking.id,
+        'exam_id': exam.id if exam else None,
+        'exam_name': exam.exam_name if exam else '',
+        'exam_type': exam.exam_type if exam else '',
+        'course_name': course.course_name if course else '',
+        'course_code': course.course_code if course else '',
+        'slot_id': slot.id if slot else None,
+        'slot_date': (slot.slot_date.isoformat() if slot else None),
+        'slot_time': (slot.slot_time.isoformat() if slot else None),
+        'end_time': (slot.end_time.isoformat() if slot else None),
+        'examiner_name': examiner.name if examiner else '',
+        'meeting_link': (slot.meeting_link if slot and booking.status == 'Booked' else ''),
+        'booking_status': booking.status,
+        'booking_date': (booking.booking_date.isoformat() if booking.booking_date else None),
+        'results_published': (exam.results_published if exam else False)}
+# Serialize Student Notification
+def student_alert_to_dict(alert):
+    return {
+        'id': alert.id,
+        'message': alert.message,
+        'is_read': alert.is_read,
+        'created_at': (alert.created_at.isoformat() if alert.created_at else None)}
+
+# Student Dashboard API
+@app.get('/api/student/dashboard')
+@student_required
+def get_student_dashboard():
+    student_id = int(get_jwt_identity())
+    now = student_current_ist()
+    # Retrieve student account
+    student = db.session.get(GradeXUser, student_id)
+    profile = GradeXUserProfile.query.filter_by(user_id=student_id).first()
+    # Retrieve all student bookings
+    bookings = GradeXBooking.query.filter_by(user_id=student_id).all()
+    total_bookings = len(bookings)
+    active_bookings = 0
+    completed_bookings = 0
+    cancelled_bookings = 0
+    upcoming_bookings = 0
+    ongoing_bookings = 0
+    awaiting_completion = 0
+    published_results = 0
+    pending_evaluations = 0
+    unpublished_evaluations = 0
+    upcoming_booking_details = []
+    recent_result_details = []
+    # Calculate Student Booking Statistics
+    for booking in bookings:
+        if booking.status == 'Cancelled':
+            cancelled_bookings += 1
+            continue
+        slot = db.session.get(GradeXSlot, booking.slot_id)
+        if not slot:
+            continue
+        exam = db.session.get(GradeXExam, slot.exam_id)
+        if not exam:
+            continue
+        slot_start = datetime.combine(slot.slot_date,slot.slot_time)
+        slot_end = datetime.combine(slot.slot_date,slot.end_time)
+        # Active booking statistics
+        if booking.status == 'Booked':
+            active_bookings += 1
+            if slot_start > now:
+                upcoming_bookings += 1
+                upcoming_booking_details.append(student_dashboard_booking_to_dict(booking))
+            elif slot_start <= now < slot_end:
+                ongoing_bookings += 1
+            else:
+                awaiting_completion += 1
+        # Completed booking statistics
+        elif booking.status == 'Completed':
+            completed_bookings += 1
+            evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id, status='Submitted').first()
+            if not evaluation:
+                pending_evaluations += 1
+                continue
+            # Never expose marks before publication
+            if exam.results_published:
+                published_results += 1
+                percentage = (round(evaluation.total_marks /exam.max_marks * 100,2) if exam.max_marks > 0 else None)
+                recent_result_details.append({
+                    'booking_id': booking.id,
+                    'exam_id': exam.id,
+                    'exam_name': exam.exam_name,
+                    'exam_date': slot.slot_date.isoformat(),
+                    'total_marks': evaluation.total_marks,
+                    'max_marks': exam.max_marks,
+                    'percentage': percentage,
+                    'evaluation_date': (evaluation.evaluation_date.isoformat() if evaluation.evaluation_date else None)})
+            else:
+                unpublished_evaluations += 1
+   # Retrieve Available Examinations
+    examinations = get_student_available_exam_query().all()
+    booked_exam_ids = get_student_booked_exam_ids(student_id)
+    available_examinations = 0
+    available_slots = 0
+    available_exam_details = []
+    for exam in examinations:
+        # Prevent showing already booked examinations
+      # as new booking opportunities
+        if exam.id in booked_exam_ids:
+            continue
+        slots = get_student_bookable_slots(exam.id)
+        if not slots:
+            continue
+        available_examinations += 1
+        available_slots += len(slots)
+        course = db.session.get(GradeXCourse,exam.course_id)
+        available_exam_details.append({
+            'id': exam.id,
+            'exam_name': exam.exam_name,
+            'exam_type': exam.exam_type,
+            'course_name': course.course_name if course else '',
+            'course_code': course.course_code if course else '',
+            'duration': exam.duration,
+            'max_marks': exam.max_marks,
+            'available_slots': len(slots),
+            'booking_end_time': exam.booking_end_time.isoformat(),
+            'exam_start_date': exam.exam_start_date.isoformat(),
+            'exam_end_date': exam.exam_end_date.isoformat()})
+    # Sort Dashboard Records
+    upcoming_booking_details.sort(key=lambda booking: (booking['slot_date'], booking['slot_time']))
+    available_exam_details.sort(key=lambda exam: exam['booking_end_time'])
+    recent_result_details.sort(key=lambda result: (result['evaluation_date'] or ''),reverse=True)
+    # Retrieve Student Notifications
+    unread_notifications = GradeXAlert.query.filter_by(user_id=student_id, is_read=False).count()
+    recent_alerts = GradeXAlert.query.filter_by(user_id=student_id).order_by(GradeXAlert.created_at.desc(), GradeXAlert.id.desc()).limit(5).all()
+    recent_notifications = [student_alert_to_dict(alert) for alert in recent_alerts]
+    # Return Student Dashboard Response
+    return jsonify({
+        'student': student_profile_to_dict(student, profile),
+        'available_examinations': available_examinations,
+        'available_slots': available_slots,
+        'total_bookings': total_bookings,
+        'active_bookings': active_bookings,
+        'upcoming_bookings': upcoming_bookings,
+        'ongoing_bookings': ongoing_bookings,
+        'awaiting_completion': awaiting_completion,
+        'completed_bookings': completed_bookings,
+        'cancelled_bookings': cancelled_bookings,
+        'published_results': published_results,
+        'pending_evaluations': pending_evaluations,
+        'unpublished_evaluations': unpublished_evaluations,
+        'unread_notifications': unread_notifications,
+        'upcoming_booking_details': upcoming_booking_details[:5],
+        'available_exam_details': available_exam_details[:5],
+        'recent_result_details': recent_result_details[:5],
+        'recent_notifications': recent_notifications}), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():

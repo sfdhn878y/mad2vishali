@@ -22,6 +22,10 @@ import ExaminerBookedStudents from '../views/examiner/BookedStudents.vue'
 import ExaminerEvaluation from '../views/examiner/Evaluation.vue'
 import ExaminerHistory from '../views/examiner/History.vue'
 import ExaminerProfile from '../views/examiner/Profile.vue'
+
+// Student Pages
+
+import StudentDashboard from '../views/student/Dashboard.vue'
 const routes = [
 
     // Authentication Routes
@@ -169,6 +173,16 @@ const routes = [
     meta: {
         requiresAuth: true,
         role: 'examiner'
+    }
+},
+
+{
+    path: '/student/dashboard',
+    name: 'StudentDashboard',
+    component: StudentDashboard,
+    meta: {
+        requiresAuth: true,
+        role: 'student'
     }
 }
 
