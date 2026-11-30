@@ -1,12 +1,12 @@
 from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from datetime import datetime, timezone, timedelta,date, time
 import sqlite3
 from flask_cors import CORS
 from functools import wraps
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from flask_jwt_extended import (JWTManager,create_access_token,jwt_required,get_jwt_identity,get_jwt)
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
@@ -2937,6 +2937,316 @@ def get_student_examination_slots(exam_id):
         'available_dates': available_dates,
         'matching_slots': len(records),
         'slots': records}), 200
+
+# Student Booking Management
+# Start SQLite Write Transaction
+def begin_booking_transaction():
+    # End any read transaction created during
+    # authentication before acquiring the write lock
+    db.session.rollback()
+    db.session.execute(text('BEGIN IMMEDIATE'))
+# Retrieve Student-Owned Booking
+def get_student_owned_booking(booking_id, student_id):
+    return GradeXBooking.query.filter_by(id=booking_id, user_id=student_id).first()
+# Update Slot Capacity Status
+def update_slot_capacity_status(slot):
+    # Ensure pending booking changes are included
+    # in the occupied seat calculation
+    db.session.flush()
+    available_seats = get_slot_available_seats(slot)
+    if slot.status in ['Available', 'Full']:
+        if available_seats <= 0:
+            slot.status = 'Full'
+        else:
+            slot.status = 'Available'
+    return available_seats
+# Create Student Notification
+def create_student_booking_alert(student_id, message):
+    alert = GradeXAlert(user_id=student_id, message=message, is_read=False)
+    db.session.add(alert)
+    return alert
+# Check Booking Cancellation Permission
+def check_student_cancellation_permission(booking):
+    now = student_current_ist()
+    if booking.status == 'Cancelled':
+        return (False, 'This booking has already been cancelled.')
+    if booking.status == 'Completed':
+        return (False, 'Completed examinations cannot be cancelled.')
+    if booking.status != 'Booked':
+        return (False, 'This booking cannot be cancelled.')
+    slot = db.session.get(GradeXSlot, booking.slot_id)
+    if not slot:
+        return (False, 'Examination slot is unavailable.')
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    if not exam:
+        return (False, 'Examination is unavailable.')
+    if exam.results_published:
+        return (False, 'Published examinations cannot be cancelled.')
+    if exam.status == 'Completed':
+        return (False, 'This examination has been completed.')
+    if now >= exam.booking_end_time:
+        return (False, 'The booking cancellation deadline has passed.')
+    slot_start = datetime.combine(slot.slot_date, slot.slot_time)
+    if now >= slot_start:
+        return (False, 'The examination slot has already started.')
+    existing_evaluation = (GradeXEvaluation.query.filter_by(booking_id=booking.id).first())
+    if existing_evaluation:
+        return (False, 'Evaluated bookings cannot be cancelled.')
+    return (True, 'You can cancel this booking.')
+# Calculate Student Booking Schedule Status
+def get_student_booking_schedule_status(booking, slot):
+    if booking.status == 'Cancelled':
+        return 'Cancelled'
+    if booking.status == 'Completed':
+        return 'Completed'
+    if booking.status != 'Booked' or not slot:
+        return 'Unavailable'
+    now = student_current_ist()
+    slot_start = datetime.combine(slot.slot_date, slot.slot_time)
+    slot_end = datetime.combine(slot.slot_date, slot.end_time)
+    if now < slot_start:
+        return 'Upcoming'
+    if now < slot_end:
+        return 'Ongoing'
+    return 'Awaiting Completion'
+# Serialize Student Booking Information
+def student_booking_to_dict(booking):
+    slot = db.session.get(GradeXSlot, booking.slot_id)
+    exam = (db.session.get(GradeXExam, slot.exam_id)if slot else None)
+    course = (db.session.get(GradeXCourse, exam.course_id)if exam else None)
+    examiner_id = (booking.assigned_examiner_id or (slot.examiner_id if slot else None))
+    examiner = (db.session.get(GradeXUser, examiner_id)if examiner_id else None)
+    evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id).first()
+    can_cancel, cancellation_message = (check_student_cancellation_permission(booking))
+    schedule_status = (get_student_booking_schedule_status(booking,slot))
+    results_published = bool(exam and exam.results_published)
+    # Determine evaluation status without revealing
+   # unpublished marks or examiner remarks
+    if booking.status != 'Completed':
+        evaluation_status = 'Not Applicable'
+    elif not evaluation or evaluation.status != 'Submitted':
+        evaluation_status = 'Pending Evaluation'
+    elif results_published:
+        evaluation_status = 'Published'
+    else:
+        evaluation_status = 'Awaiting Publication'
+    # Meeting links are available only for
+    # the student's own active booking
+    meeting_link = ''
+    if slot and booking.status == 'Booked':
+        meeting_link = slot.meeting_link or ''
+    return {
+        'id': booking.id,
+        'student_id': booking.user_id,
+        'exam_id': exam.id if exam else None,
+        'exam_name': exam.exam_name if exam else '',
+        'exam_type': exam.exam_type if exam else '',
+        'exam_description': (exam.exam_description if exam else ''),
+        'course_id': course.id if course else None,
+        'course_code': (course.course_code if course else ''),
+        'course_name': (course.course_name if course else ''),
+        'duration': exam.duration if exam else None,
+        'max_marks': exam.max_marks if exam else None,
+        'examiner_id': examiner_id,
+        'examiner_name': (examiner.name if examiner else ''),
+        'slot_id': booking.slot_id,
+        'slot_date': (slot.slot_date.isoformat() if slot else None),
+        'slot_time': (slot.slot_time.isoformat() if slot else None),
+        'end_time': (slot.end_time.isoformat() if slot else None),
+        'booking_date': (booking.booking_date.isoformat()),
+        'booking_deadline': (exam.booking_end_time.isoformat() if exam else None),
+        'booking_status': booking.status,
+        'schedule_status': schedule_status,
+        'evaluation_status': evaluation_status,
+        'results_published': results_published,
+        'meeting_link': meeting_link,
+        'can_cancel': can_cancel,
+        'cancellation_message': cancellation_message}
+
+# Create Student Examination Booking
+@app.post('/api/student/bookings')
+@student_required
+def create_student_booking():
+    student_id = int(get_jwt_identity())
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(message='Invalid request'), 400
+    slot_id = data.get('slot_id')
+    if type(slot_id) is not int or slot_id <= 0:
+        return jsonify(message='Valid slot ID is required'), 400
+    try:
+        # Acquire SQLite write lock before checking
+        # duplicate bookings and remaining capacity
+        begin_booking_transaction()
+        # Recheck student account inside transaction
+        student = db.session.get(GradeXUser, student_id)
+        if (not student or student.role != 'student' or student.is_blocked):
+            db.session.rollback()
+            return jsonify(message='Student account is unavailable'), 403
+        # Retrieve selected examination slot
+        slot = db.session.get(GradeXSlot,slot_id)
+        if not slot:
+            db.session.rollback()
+            return jsonify(message='Examination slot not found'), 404
+        # Retrieve examination
+        exam = get_student_visible_examination(slot.exam_id)
+        if not exam:
+            db.session.rollback()
+            return jsonify(message='Examination is unavailable'), 404
+        # Check examination-level booking eligibility
+        exam_eligibility = (check_student_exam_eligibility(exam, student_id))
+        can_book_exam, booking_status, booking_message = (exam_eligibility)
+        if not can_book_exam:
+            db.session.rollback()
+            return jsonify(message=booking_message, booking_status=booking_status), 409
+        # Check individual slot eligibility
+        can_book_slot, slot_status, slot_message = (check_student_slot_eligibility(slot, exam, student_id, exam_eligibility))
+        if not can_book_slot:
+            db.session.rollback()
+            return jsonify(message=slot_message, slot_status=slot_status), 409
+        # Check whether this student previously
+        # cancelled a booking for the same slot
+        previous_booking = (GradeXBooking.query.filter_by(slot_id=slot.id,user_id=student_id).first())
+        rebooked = False
+        if previous_booking:
+            if previous_booking.status != 'Cancelled':
+                db.session.rollback()
+                return jsonify(message='A booking already exists for this slot'), 409
+            # Reuse cancelled booking because the
+           # database has a unique slot-user constraint
+            booking = previous_booking
+            booking.status = 'Booked'
+            booking.booking_date = current_time()
+            booking.assigned_examiner_id = (slot.examiner_id)
+            rebooked = True
+        else:
+            booking = GradeXBooking(slot_id=slot.id,user_id=student_id,booking_date=current_time(),status='Booked',assigned_examiner_id=slot.examiner_id)
+            db.session.add(booking)
+        # Save pending changes within transaction
+        db.session.flush()
+        # Update slot availability
+        update_slot_capacity_status(slot)
+        # Generate confirmation notification
+        notification_message = (f'Booking confirmed for {exam.exam_name} ' f'on {slot.slot_date.strftime("%d/%m/%Y")} ' f'at {slot.slot_time.strftime("%H:%M")} IST. ' f'Booking ID: {booking.id}.')
+        create_student_booking_alert(student_id, notification_message)
+        # Prepare response before committing
+        booking_details = student_booking_to_dict(booking)
+        # Commit booking, slot and notification together
+        db.session.commit()
+        return jsonify({'message': 'Examination slot booked successfully', 'booking': booking_details, 'rebooked': rebooked}), 200 if rebooked else 201
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Booking conflict. Please refresh and try again.'), 409
+    except OperationalError as error:
+        db.session.rollback()
+        app.logger.exception('Database error while creating booking')
+        if 'locked' in str(error.orig).lower():
+            return jsonify(message='Booking system is busy. Please try again.'), 503
+        return jsonify(message='Unable to complete booking'), 500
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Unexpected booking creation error')
+        return jsonify(message='Unable to complete booking'), 500
+
+# Retrieve Student Bookings
+@app.get('/api/student/bookings')
+@student_required
+def get_student_bookings():
+    student_id = int(get_jwt_identity())
+    search = request.args.get('search','').strip()
+    booking_status = request.args.get('booking_status','').strip()
+    schedule_status = request.args.get('schedule_status','').strip()
+    valid_booking_statuses = ['Booked', 'Completed', 'Cancelled']
+    valid_schedule_statuses = ['Upcoming', 'Ongoing', 'Awaiting Completion', 'Completed', 'Cancelled', 'Unavailable']
+    if (booking_status and booking_status not in valid_booking_statuses):
+        return jsonify(message='Invalid booking status filter'), 400
+    if (schedule_status and schedule_status not in valid_schedule_statuses):
+        return jsonify(message='Invalid schedule status filter'), 400
+    # Retrieve only the authenticated student's bookings
+    query = GradeXBooking.query.filter_by(user_id=student_id)
+    if search:
+        search_pattern = f'%{search}%'
+        query = (query.join(GradeXSlot, GradeXBooking.slot_id == GradeXSlot.id).join(GradeXExam, GradeXSlot.exam_id == GradeXExam.id)
+            .join(GradeXCourse, GradeXExam.course_id == GradeXCourse.id).filter(db.or_(GradeXExam.exam_name.ilike(search_pattern),
+                    GradeXCourse.course_name.ilike(search_pattern),GradeXCourse.course_code.ilike(search_pattern))))
+    bookings = query.order_by(GradeXBooking.booking_date.desc(), GradeXBooking.id.desc()).all()
+    records = [student_booking_to_dict(booking) for booking in bookings]
+    # Calculate statistics before status filters
+    statistics = {
+        'total_bookings': len(records),
+        'active_bookings': sum(record['booking_status'] == 'Booked' for record in records),
+        'upcoming_bookings': sum(record['schedule_status'] == 'Upcoming' for record in records),
+        'ongoing_bookings': sum(record['schedule_status'] == 'Ongoing' for record in records),
+        'awaiting_completion': sum(record['schedule_status'] == 'Awaiting Completion' for record in records),
+        'completed_bookings': sum(record['booking_status'] == 'Completed' for record in records),
+        'cancelled_bookings': sum(record['booking_status'] == 'Cancelled' for record in records),
+        'cancellable_bookings': sum(record['can_cancel'] for record in records)}
+    # Apply booking status filter
+    if booking_status:
+        records = [record for record in records if record['booking_status'] == booking_status]
+    # Apply schedule status filter
+    if schedule_status:
+        records = [record for record in records if record['schedule_status'] == schedule_status]
+    return jsonify({'statistics': statistics, 'matching_bookings': len(records), 'bookings': records}), 200
+
+# Retrieve Individual Student Booking
+@app.get('/api/student/bookings/<int:booking_id>')
+@student_required
+def get_student_booking_details(booking_id):
+    student_id = int(get_jwt_identity())
+    booking = get_student_owned_booking(booking_id, student_id)
+    if not booking:
+        return jsonify(message='Booking not found'), 404
+    return jsonify(student_booking_to_dict(booking)), 200
+
+# Cancel Student Examination Booking
+@app.patch('/api/student/bookings/<int:booking_id>/cancel')
+@student_required
+def cancel_student_booking(booking_id):
+    student_id = int(get_jwt_identity())
+    try:
+        # Prevent concurrent cancellation and booking
+       # operations from changing the same capacity
+        begin_booking_transaction()
+        student = db.session.get(GradeXUser, student_id)
+        if (not student or student.role != 'student' or student.is_blocked):
+            db.session.rollback()
+            return jsonify(message='Student account is unavailable'), 403
+        booking = get_student_owned_booking(booking_id, student_id)
+        if not booking:
+            db.session.rollback()
+            return jsonify(message='Booking not found'), 404
+        can_cancel, cancellation_message = (check_student_cancellation_permission(booking))
+        if not can_cancel:
+            db.session.rollback()
+            return jsonify(message=cancellation_message), 409
+        slot = db.session.get(GradeXSlot, booking.slot_id)
+        exam = db.session.get(GradeXExam, slot.exam_id)
+        # Preserve booking record instead of deleting it
+        booking.status = 'Cancelled'
+        db.session.flush()
+        # Restore slot capacity
+        update_slot_capacity_status(slot)
+        # Generate cancellation notification
+        notification_message = (f'Your booking for {exam.exam_name} ' f'on {slot.slot_date.strftime("%d/%m/%Y")} ' f'at {slot.slot_time.strftime("%H:%M")} IST ' f'has been cancelled. ' f'Booking ID: {booking.id}.')
+        create_student_booking_alert(student_id,notification_message)
+        booking_details = student_booking_to_dict(booking)
+        # Commit cancellation, slot and alert together
+        db.session.commit()
+        return jsonify({'message': 'Booking cancelled successfully', 'booking': booking_details}), 200
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(message='Cancellation conflict. Please try again.'), 409
+    except OperationalError as error:
+        db.session.rollback()
+        app.logger.exception('Database error while cancelling booking')
+        if 'locked' in str(error.orig).lower():
+            return jsonify(message='Booking system is busy. Please try again.'), 503
+        return jsonify(message='Unable to cancel booking'), 500
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Unexpected booking cancellation error')
+        return jsonify(message='Unable to cancel booking'), 500
 
 # Database and Admin Initialization
 if __name__ == '__main__':

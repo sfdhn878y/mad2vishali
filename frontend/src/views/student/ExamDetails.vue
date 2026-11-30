@@ -13,64 +13,49 @@
 
                 <!-- Page Heading -->
 
-                <div class="d-flex flex-wrap
-                            justify-content-between
+                <div class="d-flex flex-wrap justify-content-between
                             align-items-center gap-3 mb-4">
 
                     <div>
-
-                        <button
-                            class="btn btn-outline-secondary btn-sm mb-3"
-                            @click="goBack"
-                        >
-                            Back to Examinations
-                        </button>
 
                         <h2 class="gradex-page-title">
                             Examination Details
                         </h2>
 
                         <p class="text-muted mb-0">
-                            View examination information and
-                            available slot schedules.
+                            View examination information and book your slot.
                         </p>
 
                     </div>
 
-                    <button
-                        class="btn btn-gradex"
-                        :disabled="loading || slotsLoading"
-                        @click="loadPage"
-                    >
-                        Refresh Details
-                    </button>
+                    <div class="d-flex flex-wrap gap-2">
+
+                        <button
+                            class="btn btn-outline-primary"
+                            :disabled="loading || slotsLoading || bookingInProgress"
+                            @click="loadPage"
+                        >
+                            Refresh
+                        </button>
+
+                        <button
+                            class="btn btn-gradex"
+                            @click="$router.push('/student/examinations')"
+                        >
+                            Back to Examinations
+                        </button>
+
+                    </div>
 
                 </div>
 
-                <!-- Error Message -->
+                <!-- Messages -->
 
                 <div
                     v-if="errorMessage"
                     class="alert alert-danger"
                 >
                     {{ errorMessage }}
-                </div>
-
-                <!-- Information Message -->
-
-                <div
-                    v-if="infoMessage"
-                    class="alert alert-info alert-dismissible"
-                >
-
-                    {{ infoMessage }}
-
-                    <button
-                        type="button"
-                        class="btn-close"
-                        @click="infoMessage = ''"
-                    ></button>
-
                 </div>
 
                 <!-- Loading State -->
@@ -82,37 +67,37 @@
                     Loading examination details...
                 </div>
 
-                <!-- Examination Not Found -->
+                <!-- Failed Request -->
 
                 <div
-                    v-else-if="!details"
+                    v-else-if="loadFailed"
                     class="card gradex-card p-5 text-center"
                 >
 
-                    <h5>Examination Unavailable</h5>
+                    <h5>Unable to Load Examination</h5>
 
                     <p class="text-muted">
-                        Unable to retrieve this examination.
+                        The examination may be unavailable.
                     </p>
 
                     <button
                         class="btn btn-gradex align-self-center"
-                        @click="goBack"
+                        @click="loadPage"
                     >
-                        Browse Examinations
+                        Retry
                     </button>
 
                 </div>
 
                 <!-- Examination Details -->
 
-                <div v-else>
+                <div v-else-if="examination">
 
                     <div class="card gradex-card p-4 mb-4">
 
                         <div class="d-flex flex-wrap
                                     justify-content-between
-                                    align-items-start gap-2">
+                                    align-items-start gap-3">
 
                             <div>
 
@@ -120,7 +105,7 @@
                                     {{ examination.exam_name }}
                                 </h3>
 
-                                <p class="text-muted">
+                                <p class="text-muted mb-2">
 
                                     {{ examination.course_code }}
 
@@ -130,93 +115,156 @@
 
                                 </p>
 
+                                <span class="badge bg-primary me-2">
+                                    {{ examination.exam_type }}
+                                </span>
+
+                                <span
+                                    class="badge"
+                                    :class="statusClass(
+                                        examination.booking_status
+                                    )"
+                                >
+                                    {{ examination.booking_status }}
+                                </span>
+
                             </div>
 
-                            <span
-                                class="badge"
-                                :class="bookingStatusClass(
-                                    examination.booking_status
-                                )"
+                            <button
+                                v-if="existingBookingId"
+                                class="btn btn-gradex"
+                                @click="viewMyBooking(existingBookingId)"
                             >
-                                {{ examination.booking_status }}
-                            </span>
+                                View My Booking
+                            </button>
 
                         </div>
 
                         <hr />
 
-                        <!-- Basic Information -->
+                        <p style="white-space: pre-wrap;">
+
+                            {{ examination.exam_description ||
+                               'No examination description provided.' }}
+
+                        </p>
 
                         <div class="row g-4">
 
-                            <div class="col-sm-6 col-lg-4">
-
-                                <small class="text-muted">
-                                    Examination Type
-                                </small>
-
-                                <div class="fw-semibold">
-                                    {{ examination.exam_type }}
-                                </div>
-
-                            </div>
-
-                            <div class="col-sm-6 col-lg-4">
+                            <div class="col-6 col-lg-3">
 
                                 <small class="text-muted">
                                     Duration
                                 </small>
 
-                                <div class="fw-semibold">
+                                <h5 class="mt-1">
                                     {{ examination.duration }} minutes
-                                </div>
+                                </h5>
 
                             </div>
 
-                            <div class="col-sm-6 col-lg-4">
+                            <div class="col-6 col-lg-3">
 
                                 <small class="text-muted">
                                     Maximum Marks
                                 </small>
 
-                                <div class="fw-semibold">
+                                <h5 class="mt-1">
                                     {{ examination.max_marks }}
-                                </div>
+                                </h5>
 
                             </div>
 
-                            <div class="col-sm-6 col-lg-4">
+                            <div class="col-6 col-lg-3">
 
                                 <small class="text-muted">
                                     Examiner
                                 </small>
 
+                                <h5 class="mt-1">
+                                    {{ examination.examiner_name }}
+                                </h5>
+
+                            </div>
+
+                            <div class="col-6 col-lg-3">
+
+                                <small class="text-muted">
+                                    Available Slots
+                                </small>
+
+                                <h5 class="mt-1 text-success">
+                                    {{ examination.available_slots ?? 0 }}
+                                </h5>
+
+                            </div>
+
+                        </div>
+
+                    </div>
+
+                    <!-- Booking Eligibility -->
+
+                    <div
+                        class="alert mb-4"
+                        :class="
+                            examination.can_book
+                            ? 'alert-success'
+                            : 'alert-warning'
+                        "
+                    >
+
+                        <h6 class="alert-heading">
+                            Booking Information
+                        </h6>
+
+                        <p class="mb-0">
+
+                            {{ examination.booking_message ||
+                               examination.booking_status }}
+
+                        </p>
+
+                    </div>
+
+                    <!-- Examination Timeline -->
+
+                    <div class="card gradex-card p-4 mb-4">
+
+                        <h5 class="mb-3">
+                            Examination Timeline
+                        </h5>
+
+                        <div class="row g-4">
+
+                            <div class="col-md-6">
+
+                                <small class="text-muted">
+                                    Booking Opens (IST)
+                                </small>
+
                                 <div class="fw-semibold">
-                                    {{ details.examiner.name }}
+
+                                    {{ formatDateTime(
+                                        examination.booking_start_time
+                                    ) }}
+
                                 </div>
 
                             </div>
 
-                            <div class="col-sm-6 col-lg-4">
+                            <div class="col-md-6">
 
                                 <small class="text-muted">
-                                    Department
+                                    Booking Closes (IST)
                                 </small>
 
                                 <div class="fw-semibold">
-                                    {{ details.examiner.department || '-' }}
-                                </div>
 
-                            </div>
+                                    {{ formatDateTime(
+                                        examination.booking_end_time
+                                    ) }}
 
-                            <div class="col-sm-6 col-lg-4">
-
-                                <small class="text-muted">
-                                    Examination Status
-                                </small>
-
-                                <div class="fw-semibold">
-                                    {{ examination.status }}
                                 </div>
 
                             </div>
@@ -227,10 +275,12 @@
                                     Examination Start Date
                                 </small>
 
-                                <div>
+                                <div class="fw-semibold">
+
                                     {{ formatDate(
                                         examination.exam_start_date
                                     ) }}
+
                                 </div>
 
                             </div>
@@ -241,338 +291,331 @@
                                     Examination End Date
                                 </small>
 
-                                <div>
+                                <div class="fw-semibold">
+
                                     {{ formatDate(
                                         examination.exam_end_date
                                     ) }}
-                                </div>
 
-                            </div>
-
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Booking Opens (IST)
-                                </small>
-
-                                <div>
-                                    {{ formatDateTime(
-                                        examination.booking_start_time
-                                    ) }}
-                                </div>
-
-                            </div>
-
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Booking Deadline (IST)
-                                </small>
-
-                                <div>
-                                    {{ formatDateTime(
-                                        examination.booking_end_time
-                                    ) }}
                                 </div>
 
                             </div>
 
                         </div>
 
-                        <hr />
+                    </div>
 
-                        <!-- Instructions -->
+                    <!-- Course and Examiner Information -->
 
-                        <h5>Examination Instructions</h5>
+                    <div class="row g-3 mb-4">
+
+                        <!-- Course -->
+
+                        <div class="col-lg-6">
+
+                            <div class="card gradex-card p-4 h-100">
+
+                                <h5 class="mb-3">
+                                    Course Information
+                                </h5>
+
+                                <div class="mb-3">
+
+                                    <small class="text-muted">
+                                        Course Code
+                                    </small>
+
+                                    <div class="fw-semibold">
+
+                                        {{ course?.course_code ||
+                                           examination.course_code }}
+
+                                    </div>
+
+                                </div>
+
+                                <div class="mb-3">
+
+                                    <small class="text-muted">
+                                        Course Name
+                                    </small>
+
+                                    <div class="fw-semibold">
+
+                                        {{ course?.course_name ||
+                                           examination.course_name }}
+
+                                    </div>
+
+                                </div>
+
+                                <div>
+
+                                    <small class="text-muted">
+                                        Course Description
+                                    </small>
+
+                                    <p class="mb-0">
+
+                                        {{ course?.course_description ||
+                                           'No additional course description.' }}
+
+                                    </p>
+
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                        <!-- Examiner -->
+
+                        <div class="col-lg-6">
+
+                            <div class="card gradex-card p-4 h-100">
+
+                                <h5 class="mb-3">
+                                    Examiner Information
+                                </h5>
+
+                                <div class="mb-3">
+
+                                    <small class="text-muted">
+                                        Examiner Name
+                                    </small>
+
+                                    <div class="fw-semibold">
+
+                                        {{ examiner?.name ||
+                                           examiner?.examiner_name ||
+                                           examination.examiner_name }}
+
+                                    </div>
+
+                                </div>
+
+                                <div class="mb-3">
+
+                                    <small class="text-muted">
+                                        Department
+                                    </small>
+
+                                    <div>
+
+                                        {{ examiner?.department ||
+                                           'Not specified' }}
+
+                                    </div>
+
+                                </div>
+
+                                <div>
+
+                                    <small class="text-muted">
+                                        Experience
+                                    </small>
+
+                                    <p class="mb-0">
+
+                                        {{ examiner?.past_experience ||
+                                           'Not specified' }}
+
+                                    </p>
+
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    </div>
+
+                    <!-- Examination Instructions -->
+
+                    <div class="card gradex-card p-4 mb-4">
+
+                        <h5 class="mb-3">
+                            Examination Instructions
+                        </h5>
+
+                        <div v-if="Array.isArray(instructions)">
+
+                            <ul class="mb-0">
+
+                                <li
+                                    v-for="(instruction, index) in instructions"
+                                    :key="index"
+                                    class="mb-2"
+                                >
+                                    {{ instruction }}
+                                </li>
+
+                            </ul>
+
+                        </div>
 
                         <p
+                            v-else
                             class="mb-0"
                             style="white-space: pre-wrap;"
                         >
-                            {{ details.instructions ||
+
+                            {{ instructions ||
+                               examination.exam_description ||
                                'No additional instructions provided.' }}
+
                         </p>
 
                     </div>
 
-                    <!-- Course Information -->
+                    <!-- Examination Rubric -->
 
                     <div class="card gradex-card p-4 mb-4">
 
-                        <h5 class="mb-3">
-                            Course Information
-                        </h5>
+                        <div class="d-flex flex-wrap
+                                    justify-content-between
+                                    align-items-center gap-2 mb-3">
 
-                        <div class="row g-3">
+                            <h5 class="mb-0">
+                                Examination Rubric
+                            </h5>
 
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Course Code
-                                </small>
-
-                                <div class="fw-semibold">
-                                    {{ details.course.course_code }}
-                                </div>
-
-                            </div>
-
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Course Name
-                                </small>
-
-                                <div class="fw-semibold">
-                                    {{ details.course.course_name }}
-                                </div>
-
-                            </div>
-
-                            <div class="col-12">
-
-                                <small class="text-muted">
-                                    Course Description
-                                </small>
-
-                                <p class="mb-0">
-
-                                    {{ details.course.course_description ||
-                                       'No description provided.' }}
-
-                                </p>
-
-                            </div>
-
-                        </div>
-
-                    </div>
-
-                    <!-- Existing Booking -->
-
-                    <div
-                        v-if="details.existing_booking"
-                        class="card gradex-card p-4 mb-4"
-                    >
-
-                        <h5 class="mb-3">
-                            Your Existing Booking
-                        </h5>
-
-                        <div class="alert alert-info">
-
-                            {{ examination.booking_message }}
-
-                        </div>
-
-                        <div class="row g-3">
-
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Booking ID
-                                </small>
-
-                                <div>
-                                    #{{ details.existing_booking.id }}
-                                </div>
-
-                            </div>
-
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Booking Status
-                                </small>
-
-                                <div>
-                                    {{ details.existing_booking.booking_status }}
-                                </div>
-
-                            </div>
-
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Examination Date
-                                </small>
-
-                                <div>
-                                    {{ formatDate(
-                                        details.existing_booking.slot_date
-                                    ) }}
-                                </div>
-
-                            </div>
-
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Examination Time (IST)
-                                </small>
-
-                                <div>
-
-                                    {{ formatTime(
-                                        details.existing_booking.slot_time
-                                    ) }}
-
-                                    -
-
-                                    {{ formatTime(
-                                        details.existing_booking.end_time
-                                    ) }}
-
-                                </div>
-
-                            </div>
-
-                            <div class="col-md-6">
-
-                                <small class="text-muted">
-                                    Examiner
-                                </small>
-
-                                <div>
-                                    {{ details.existing_booking.examiner_name }}
-                                </div>
-
-                            </div>
-
-                        </div>
-
-                        <div class="d-flex flex-wrap gap-2 mt-3">
-
-                            <button
-                                class="btn btn-gradex"
-                                @click="viewBooking"
-                            >
-                                View My Booking
-                            </button>
-
-                            <a
-                                v-if="
-                                    details.existing_booking.booking_status
-                                    === 'Booked' &&
-                                    isSafeLink(
-                                        details.existing_booking.meeting_link
-                                    )
+                            <span
+                                class="badge"
+                                :class="
+                                    rubricComplete
+                                    ? 'bg-success'
+                                    : 'bg-warning text-dark'
                                 "
-                                :href="details.existing_booking.meeting_link"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                class="btn btn-outline-primary"
                             >
-                                Open Meeting Link
-                            </a>
+
+                                {{ rubricComplete
+                                    ? 'Rubric Complete'
+                                    : 'Rubric Pending' }}
+
+                            </span>
 
                         </div>
 
-                    </div>
+                        <div class="row g-3 mb-4">
 
-                    <!-- Evaluation Pattern -->
+                            <div class="col-4">
 
-                    <div class="card gradex-card p-4 mb-4">
+                                <div class="bg-light rounded p-3">
 
-                        <h5>Evaluation Pattern</h5>
+                                    <small class="text-muted">
+                                        Criteria
+                                    </small>
 
-                        <p class="text-muted small">
+                                    <h4 class="mb-0">
+                                        {{ totalRubricQuestions }}
+                                    </h4>
 
-                            Marks and weightage distribution
-                            for this examination.
+                                </div>
 
-                        </p>
+                            </div>
+
+                            <div class="col-4">
+
+                                <div class="bg-light rounded p-3">
+
+                                    <small class="text-muted">
+                                        Total Marks
+                                    </small>
+
+                                    <h4 class="mb-0">
+                                        {{ totalRubricMarks }}
+                                    </h4>
+
+                                </div>
+
+                            </div>
+
+                            <div class="col-4">
+
+                                <div class="bg-light rounded p-3">
+
+                                    <small class="text-muted">
+                                        Weightage
+                                    </small>
+
+                                    <h4 class="mb-0">
+                                        {{ totalRubricWeightage }}%
+                                    </h4>
+
+                                </div>
+
+                            </div>
+
+                        </div>
 
                         <div
-                            v-if="details.rubric.length === 0"
-                            class="alert alert-warning mb-0"
+                            v-if="rubric.length === 0"
+                            class="alert alert-info mb-0"
                         >
-                            Evaluation pattern is not available yet.
+                            No rubric details are currently available.
                         </div>
 
-                        <div v-else>
+                        <div
+                            v-else
+                            class="table-responsive"
+                        >
 
-                            <div class="table-responsive">
+                            <table class="table table-bordered gradex-table">
 
-                                <table class="table table-bordered
-                                              gradex-table mb-3">
+                                <thead>
 
-                                    <thead>
+                                    <tr>
 
-                                        <tr>
+                                        <th>S.No</th>
 
-                                            <th>Criterion</th>
+                                        <th>Evaluation Criteria</th>
 
-                                            <th>Maximum Marks</th>
+                                        <th>Description</th>
 
-                                            <th>Weightage</th>
+                                        <th>Marks</th>
 
-                                        </tr>
+                                        <th>Weightage</th>
 
-                                    </thead>
+                                    </tr>
 
-                                    <tbody>
+                                </thead>
 
-                                        <tr
-                                            v-for="criterion in details.rubric"
-                                            :key="criterion.criterion_number"
-                                        >
+                                <tbody>
 
-                                            <td>
+                                    <tr
+                                        v-for="(question, index) in rubric"
+                                        :key="question.id ||
+                                              question.question_id ||
+                                              index"
+                                    >
 
-                                                Criterion
+                                        <td>
+                                            {{ index + 1 }}
+                                        </td>
 
-                                                {{ criterion.criterion_number }}
+                                        <td>
+                                            {{ question.question }}
+                                        </td>
 
-                                            </td>
+                                        <td>
+                                            {{ question.description || '-' }}
+                                        </td>
 
-                                            <td>
-                                                {{ criterion.marks }}
-                                            </td>
+                                        <td>
+                                            {{ question.marks ??
+                                               question.max_marks }}
+                                        </td>
 
-                                            <td>
-                                                {{ criterion.weightage }}%
-                                            </td>
+                                        <td>
+                                            {{ question.weightage }}%
+                                        </td>
 
-                                        </tr>
+                                    </tr>
 
-                                    </tbody>
+                                </tbody>
 
-                                    <tfoot>
-
-                                        <tr class="fw-bold">
-
-                                            <td>Total</td>
-
-                                            <td>
-                                                {{ details.total_rubric_marks }}
-                                            </td>
-
-                                            <td>
-                                                {{ details.total_rubric_weightage }}%
-                                            </td>
-
-                                        </tr>
-
-                                    </tfoot>
-
-                                </table>
-
-                            </div>
-
-                            <div
-                                v-if="!details.rubric_complete"
-                                class="alert alert-warning"
-                            >
-                                Evaluation configuration is incomplete.
-                            </div>
-
-                            <small class="text-muted">
-
-                                Actual examination questions are
-                                not displayed before the examination.
-
-                            </small>
+                            </table>
 
                         </div>
 
@@ -580,7 +623,7 @@
 
                     <!-- Examination Slots -->
 
-                    <section id="examination-slots">
+                    <div class="card gradex-card p-4 mb-4">
 
                         <div class="d-flex flex-wrap
                                     justify-content-between
@@ -588,19 +631,19 @@
 
                             <div>
 
-                                <h4 class="mb-1">
+                                <h5 class="mb-1">
                                     Examination Slots
-                                </h4>
+                                </h5>
 
-                                <p class="text-muted mb-0">
-                                    All examination timings are in IST.
+                                <p class="text-muted small mb-0">
+                                    Select a suitable date and time.
                                 </p>
 
                             </div>
 
                             <button
-                                class="btn btn-outline-primary"
-                                :disabled="slotsLoading"
+                                class="btn btn-outline-primary btn-sm"
+                                :disabled="slotsLoading || bookingInProgress"
                                 @click="loadSlots"
                             >
                                 Refresh Slots
@@ -610,29 +653,28 @@
 
                         <!-- Slot Statistics -->
 
-                        <div
-                            v-if="slotData"
-                            class="row g-3 mb-4"
-                        >
+                        <div class="row g-3 mb-4">
 
                             <div
                                 v-for="stat in slotStatistics"
                                 :key="stat.title"
-                                class="col-6 col-xl-4"
+                                class="col-6 col-lg-3"
                             >
 
-                                <div class="card gradex-card p-3 h-100">
+                                <div class="bg-light rounded p-3">
 
-                                    <p class="text-muted small mb-2">
+                                    <small class="text-muted">
                                         {{ stat.title }}
-                                    </p>
+                                    </small>
 
-                                    <h3
+                                    <h4
                                         class="mb-0"
                                         :class="stat.color"
                                     >
-                                        {{ slotsLoading ? '-' : stat.value }}
-                                    </h3>
+                                        {{ slotsLoading || slotsLoadFailed
+                                            ? '-'
+                                            : stat.value }}
+                                    </h4>
 
                                 </div>
 
@@ -640,126 +682,104 @@
 
                         </div>
 
-                        <!-- Examination Booking Eligibility -->
-
-                        <div
-                            v-if="slotData"
-                            class="alert"
-                            :class="
-                                slotData.can_book_exam
-                                ? 'alert-success'
-                                : 'alert-warning'
-                            "
-                        >
-                            {{ slotData.booking_message }}
-                        </div>
-
                         <!-- Slot Filters -->
 
-                        <div class="card gradex-card p-4 mb-4">
+                        <form
+                            class="row g-3 mb-4"
+                            @submit.prevent="loadSlots"
+                        >
 
-                            <h5 class="mb-3">
-                                Filter Examination Slots
-                            </h5>
+                            <div class="col-md-6">
 
-                            <form @submit.prevent="loadSlots">
+                                <label class="form-label">
+                                    Examination Date
+                                </label>
 
-                                <div class="row g-3">
+                                <select
+                                    class="form-select"
+                                    v-model="dateFilter"
+                                >
 
-                                    <div class="col-md-6">
+                                    <option value="">
+                                        All Dates
+                                    </option>
 
-                                        <label class="form-label">
-                                            Examination Date
-                                        </label>
+                                    <option
+                                        v-for="date in availableDates"
+                                        :key="date"
+                                        :value="date"
+                                    >
+                                        {{ formatDate(date) }}
+                                    </option>
 
-                                        <select
-                                            class="form-select"
-                                            v-model="dateFilter"
-                                        >
+                                </select>
 
-                                            <option value="">
-                                                All Dates
-                                            </option>
+                            </div>
 
-                                            <option
-                                                v-for="slotDate in availableDates"
-                                                :key="slotDate"
-                                                :value="slotDate"
-                                            >
-                                                {{ formatDate(slotDate) }}
-                                            </option>
+                            <div class="col-md-6">
 
-                                        </select>
+                                <label class="form-label">
+                                    Slot Status
+                                </label>
 
-                                    </div>
+                                <select
+                                    class="form-select"
+                                    v-model="statusFilter"
+                                >
 
-                                    <div class="col-md-6">
+                                    <option value="">
+                                        All Statuses
+                                    </option>
 
-                                        <label class="form-label">
-                                            Slot Status
-                                        </label>
+                                    <option value="Available">
+                                        Available
+                                    </option>
 
-                                        <select
-                                            class="form-select"
-                                            v-model="statusFilter"
-                                        >
+                                    <option value="Full">
+                                        Full
+                                    </option>
 
-                                            <option value="">
-                                                All Slot Statuses
-                                            </option>
+                                </select>
 
-                                            <option value="Available">
-                                                Available
-                                            </option>
+                            </div>
 
-                                            <option value="Full">
-                                                Full
-                                            </option>
+                            <div class="col-12">
 
-                                            <option value="Expired">
-                                                Expired
-                                            </option>
+                                <div class="d-flex flex-wrap gap-2">
 
-                                            <option value="Unavailable">
-                                                Unavailable
-                                            </option>
+                                    <button
+                                        type="submit"
+                                        class="btn btn-gradex"
+                                        :disabled="slotsLoading || bookingInProgress"
+                                    >
+                                        Apply Filters
+                                    </button>
 
-                                        </select>
-
-                                    </div>
-
-                                    <div class="col-12">
-
-                                        <div class="d-flex gap-2">
-
-                                            <button
-                                                type="submit"
-                                                class="btn btn-gradex"
-                                                :disabled="slotsLoading"
-                                            >
-                                                Apply Filters
-                                            </button>
-
-                                            <button
-                                                type="button"
-                                                class="btn btn-outline-secondary"
-                                                :disabled="slotsLoading"
-                                                @click="resetSlotFilters"
-                                            >
-                                                Reset Filters
-                                            </button>
-
-                                        </div>
-
-                                    </div>
+                                    <button
+                                        type="button"
+                                        class="btn btn-outline-secondary"
+                                        :disabled="slotsLoading || bookingInProgress"
+                                        @click="resetFilters"
+                                    >
+                                        Reset Filters
+                                    </button>
 
                                 </div>
 
-                            </form>
+                            </div>
 
+                        </form>
+
+                        <!-- Slot Errors -->
+
+                        <div
+                            v-if="slotsError"
+                            class="alert alert-danger"
+                        >
+                            {{ slotsError }}
                         </div>
 
-                        <!-- Slot Loading State -->
+                        <!-- Slot Loading -->
 
                         <div
                             v-if="slotsLoading"
@@ -768,107 +788,84 @@
                             Loading examination slots...
                         </div>
 
-                        <!-- Slot Error -->
-
                         <div
-                            v-else-if="slotsError"
-                            class="alert alert-danger"
+                            v-else-if="slotsLoadFailed"
+                            class="text-center py-4"
                         >
 
-                            {{ slotsError }}
-
                             <button
-                                class="btn btn-outline-danger btn-sm ms-2"
+                                class="btn btn-gradex"
                                 @click="loadSlots"
                             >
-                                Retry
+                                Retry Loading Slots
                             </button>
 
                         </div>
 
-                        <!-- Slot Records -->
+                        <!-- Empty Slots -->
 
-                        <div v-else-if="slotData">
+                        <div
+                            v-else-if="slots.length === 0"
+                            class="text-center py-4"
+                        >
 
-                            <p class="text-muted small">
+                            <h5>No Slots Found</h5>
 
-                                Showing {{ slotData.matching_slots }}
+                            <p class="text-muted">
 
-                                examination slot(s).
+                                No examination slots match your
+                                current selection.
 
                             </p>
 
-                            <!-- Empty State -->
-
-                            <div
-                                v-if="slotData.slots.length === 0"
-                                class="card gradex-card p-5 text-center"
+                            <button
+                                class="btn btn-outline-secondary"
+                                @click="resetFilters"
                             >
+                                Clear Filters
+                            </button>
 
-                                <h5>No Examination Slots Found</h5>
+                        </div>
 
-                                <p class="text-muted">
+                        <!-- Available Slot Cards -->
 
-                                    No slots match the selected filters,
-                                    or the examiner has not created slots yet.
+                        <div v-else>
 
-                                </p>
+                            <p class="text-muted small">
 
-                                <button
-                                    class="btn btn-outline-primary
-                                           align-self-center"
-                                    @click="resetSlotFilters"
-                                >
-                                    Clear Filters
-                                </button>
+                                Showing {{ slots.length }} slot(s)
 
-                            </div>
+                            </p>
 
-                            <!-- Slot Cards -->
-
-                            <div
-                                v-else
-                                class="row g-3"
-                            >
+                            <div class="row g-3">
 
                                 <div
-                                    v-for="slot in slotData.slots"
+                                    v-for="slot in slots"
                                     :key="slot.id"
                                     class="col-lg-6"
                                 >
 
-                                    <div class="card gradex-card p-4 h-100">
+                                    <div class="border rounded p-3 h-100
+                                                d-flex flex-column">
 
                                         <div class="d-flex flex-wrap
                                                     justify-content-between
                                                     align-items-center gap-2">
 
-                                            <h5 class="mb-0">
-
-                                                {{ formatTime(slot.slot_time) }}
-
-                                                -
-
-                                                {{ formatTime(slot.end_time) }}
-
-                                            </h5>
+                                            <h6 class="mb-0">
+                                                Slot #{{ slot.id }}
+                                            </h6>
 
                                             <span
                                                 class="badge"
-                                                :class="slotStatusClass(slot.status)"
+                                                :class="statusClass(
+                                                    slot.status
+                                                )"
                                             >
                                                 {{ slot.status }}
                                             </span>
 
                                         </div>
-
-                                        <p class="text-muted mt-2">
-
-                                            {{ formatDate(slot.slot_date) }}
-
-                                            | IST
-
-                                        </p>
 
                                         <hr />
 
@@ -877,11 +874,49 @@
                                             <div class="col-6">
 
                                                 <small class="text-muted">
-                                                    Slot ID
+                                                    Examination Date
+                                                </small>
+
+                                                <div class="fw-semibold">
+
+                                                    {{ formatDate(
+                                                        slot.slot_date
+                                                    ) }}
+
+                                                </div>
+
+                                            </div>
+
+                                            <div class="col-6">
+
+                                                <small class="text-muted">
+                                                    Time (IST)
+                                                </small>
+
+                                                <div class="fw-semibold">
+
+                                                    {{ formatTime(
+                                                        slot.slot_time
+                                                    ) }}
+
+                                                    -
+
+                                                    {{ formatTime(
+                                                        slot.end_time
+                                                    ) }}
+
+                                                </div>
+
+                                            </div>
+
+                                            <div class="col-6">
+
+                                                <small class="text-muted">
+                                                    Examiner
                                                 </small>
 
                                                 <div>
-                                                    #{{ slot.id }}
+                                                    {{ slot.examiner_name }}
                                                 </div>
 
                                             </div>
@@ -893,88 +928,82 @@
                                                 </small>
 
                                                 <div>
-                                                    {{ slot.duration }} minutes
+
+                                                    {{ slot.duration ||
+                                                       examination.duration }}
+
+                                                    minutes
+
                                                 </div>
 
                                             </div>
 
-                                            <div class="col-12">
+                                            <div class="col-6">
 
                                                 <small class="text-muted">
-                                                    Examiner
+                                                    Total Capacity
                                                 </small>
 
                                                 <div class="fw-semibold">
-                                                    {{ slot.examiner_name }}
+                                                    {{ slot.capacity }}
+                                                </div>
+
+                                            </div>
+
+                                            <div class="col-6">
+
+                                                <small class="text-muted">
+                                                    Remaining Seats
+                                                </small>
+
+                                                <div
+                                                    class="fw-semibold"
+                                                    :class="
+                                                        slot.available_seats > 0
+                                                        ? 'text-success'
+                                                        : 'text-danger'
+                                                    "
+                                                >
+                                                    {{ slot.available_seats }}
                                                 </div>
 
                                             </div>
 
                                         </div>
 
-                                        <!-- Capacity Information -->
+                                        <!-- Capacity Progress Bar -->
 
-                                        <div class="bg-light rounded p-3 mb-3">
+                                        <div class="mb-3">
 
-                                            <div class="row text-center mb-3">
+                                            <div class="d-flex
+                                                        justify-content-between
+                                                        small mb-1">
 
-                                                <div class="col-4">
+                                                <span class="text-muted">
+                                                    Seat Occupancy
+                                                </span>
 
-                                                    <small class="text-muted">
-                                                        Capacity
-                                                    </small>
+                                                <span>
 
-                                                    <h5 class="mt-2 mb-0">
-                                                        {{ slot.capacity }}
-                                                    </h5>
+                                                    {{ occupiedSeats(slot) }}
 
-                                                </div>
+                                                    /
 
-                                                <div class="col-4">
+                                                    {{ slot.capacity }}
 
-                                                    <small class="text-muted">
-                                                        Occupied
-                                                    </small>
-
-                                                    <h5 class="mt-2 mb-0">
-                                                        {{ slot.booked_count }}
-                                                    </h5>
-
-                                                </div>
-
-                                                <div class="col-4">
-
-                                                    <small class="text-muted">
-                                                        Remaining
-                                                    </small>
-
-                                                    <h5
-                                                        class="mt-2 mb-0"
-                                                        :class="
-                                                            slot.available_seats > 0
-                                                            ? 'text-success'
-                                                            : 'text-danger'
-                                                        "
-                                                    >
-                                                        {{ slot.available_seats }}
-                                                    </h5>
-
-                                                </div>
+                                                </span>
 
                                             </div>
 
-                                            <!-- Occupancy Progress Bar -->
-
                                             <div
                                                 class="progress"
-                                                style="height: 10px;"
+                                                style="height: 8px;"
                                             >
 
                                                 <div
                                                     class="progress-bar"
-                                                    role="progressbar"
                                                     :class="
-                                                        slot.available_seats === 0
+                                                        slot.available_seats <= 0
                                                         ? 'bg-danger'
                                                         : 'bg-primary'
                                                     "
@@ -983,49 +1012,28 @@
                                                         occupancyPercentage(slot)
                                                         + '%'
                                                     }"
-                                                    :aria-valuenow="
-                                                        occupancyPercentage(slot)
-                                                    "
-                                                    aria-valuemin="0"
-                                                    aria-valuemax="100"
-                                                    aria-label="Seat occupancy"
                                                 ></div>
 
                                             </div>
 
-                                            <small class="text-muted d-block mt-2">
-
-                                                {{ occupancyPercentage(slot) }}%
-
-                                                occupied
-
-                                            </small>
-
                                         </div>
 
-                                        <!-- Existing Slot Booking -->
+                                        <!-- Booking Status Message -->
 
                                         <div
-                                            v-if="slot.is_my_booking"
-                                            class="alert alert-info small"
-                                        >
-
-                                            This is your booked examination slot.
-
-                                        </div>
-
-                                        <!-- Booking Eligibility -->
-
-                                        <div
-                                            v-else
+                                            v-if="slot.booking_message ||
+                                                  slot.slot_message"
                                             class="alert small"
                                             :class="
                                                 slot.can_book
                                                 ? 'alert-success'
-                                                : 'alert-warning'
+                                                : 'alert-secondary'
                                             "
                                         >
-                                            {{ slot.booking_message }}
+
+                                            {{ slot.booking_message ||
+                                               slot.slot_message }}
+
                                         </div>
 
                                         <!-- Slot Actions -->
@@ -1033,16 +1041,24 @@
                                         <div class="mt-auto">
 
                                             <button
-                                                v-if="slot.is_my_booking"
-                                                class="btn btn-outline-primary"
-                                                @click="viewBooking"
+                                                v-if="isMyBookedSlot(slot)"
+                                                class="btn btn-outline-primary w-100"
+                                                @click="viewMyBooking(
+                                                    existingBookingId ||
+                                                    slot.existing_booking_id ||
+                                                    slot.booking_id
+                                                )"
                                             >
                                                 View My Booking
                                             </button>
 
                                             <button
                                                 v-else-if="slot.can_book"
-                                                class="btn btn-gradex"
+                                                class="btn btn-gradex w-100"
+                                                :disabled="
+                                                    bookingInProgress ||
+                                                    slotsLoading
+                                                "
                                                 @click="selectSlot(slot)"
                                             >
                                                 Book Slot
@@ -1050,10 +1066,14 @@
 
                                             <button
                                                 v-else
-                                                class="btn btn-secondary"
+                                                class="btn btn-secondary w-100"
                                                 disabled
                                             >
-                                                {{ unavailableButtonText(slot) }}
+
+                                                {{ slot.available_seats <= 0
+                                                    ? 'Slot Full'
+                                                    : 'Booking Unavailable' }}
+
                                             </button>
 
                                         </div>
@@ -1066,7 +1086,219 @@
 
                         </div>
 
-                    </section>
+                    </div>
+
+                </div>
+
+                <!-- Booking Confirmation Modal -->
+
+                <div
+                    v-if="showBookingModal && selectedSlot && examination"
+                    class="modal d-block"
+                    tabindex="-1"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Confirm examination booking"
+                    style="background: rgba(0, 0, 0, 0.5);"
+                    @click.self="closeBookingModal"
+                    @keydown.esc="closeBookingModal"
+                >
+
+                    <div class="modal-dialog modal-dialog-centered">
+
+                        <div class="modal-content">
+
+                            <div class="modal-header">
+
+                                <h5 class="modal-title">
+                                    Confirm Examination Booking
+                                </h5>
+
+                                <button
+                                    type="button"
+                                    class="btn-close"
+                                    aria-label="Close"
+                                    :disabled="bookingInProgress"
+                                    @click="closeBookingModal"
+                                ></button>
+
+                            </div>
+
+                            <div class="modal-body">
+
+                                <div
+                                    v-if="bookingError"
+                                    class="alert alert-danger"
+                                >
+                                    {{ bookingError }}
+                                </div>
+
+                                <p>
+
+                                    Please verify your examination
+                                    details before confirming.
+
+                                </p>
+
+                                <div class="bg-light rounded p-3">
+
+                                    <h5>
+                                        {{ examination.exam_name }}
+                                    </h5>
+
+                                    <p class="text-muted">
+
+                                        {{ examination.course_code }}
+
+                                        -
+
+                                        {{ examination.course_name }}
+
+                                    </p>
+
+                                    <hr />
+
+                                    <div class="row g-3">
+
+                                        <div class="col-6">
+
+                                            <small class="text-muted">
+                                                Examination Date
+                                            </small>
+
+                                            <div class="fw-semibold">
+
+                                                {{ formatDate(
+                                                    selectedSlot.slot_date
+                                                ) }}
+
+                                            </div>
+
+                                        </div>
+
+                                        <div class="col-6">
+
+                                            <small class="text-muted">
+                                                Time (IST)
+                                            </small>
+
+                                            <div class="fw-semibold">
+
+                                                {{ formatTime(
+                                                    selectedSlot.slot_time
+                                                ) }}
+
+                                                -
+
+                                                {{ formatTime(
+                                                    selectedSlot.end_time
+                                                ) }}
+
+                                            </div>
+
+                                        </div>
+
+                                        <div class="col-6">
+
+                                            <small class="text-muted">
+                                                Examiner
+                                            </small>
+
+                                            <div>
+                                                {{ selectedSlot.examiner_name }}
+                                            </div>
+
+                                        </div>
+
+                                        <div class="col-6">
+
+                                            <small class="text-muted">
+                                                Duration
+                                            </small>
+
+                                            <div>
+
+                                                {{ selectedSlot.duration ||
+                                                   examination.duration }}
+
+                                                minutes
+
+                                            </div>
+
+                                        </div>
+
+                                        <div class="col-6">
+
+                                            <small class="text-muted">
+                                                Slot ID
+                                            </small>
+
+                                            <div>
+                                                #{{ selectedSlot.id }}
+                                            </div>
+
+                                        </div>
+
+                                        <div class="col-6">
+
+                                            <small class="text-muted">
+                                                Remaining Seats
+                                            </small>
+
+                                            <div class="fw-semibold text-success">
+
+                                                {{ selectedSlot.available_seats }}
+
+                                            </div>
+
+                                        </div>
+
+                                    </div>
+
+                                </div>
+
+                                <div class="alert alert-info small mt-3 mb-0">
+
+                                    Only one active booking is permitted
+                                    per examination.
+
+                                    Your seat will be reserved only after
+                                    successful booking confirmation.
+
+                                </div>
+
+                            </div>
+
+                            <div class="modal-footer">
+
+                                <button
+                                    class="btn btn-secondary"
+                                    :disabled="bookingInProgress"
+                                    @click="closeBookingModal"
+                                >
+                                    Go Back
+                                </button>
+
+                                <button
+                                    class="btn btn-gradex"
+                                    :disabled="
+                                        bookingInProgress ||
+                                        !selectedSlot?.can_book
+                                    "
+                                    @click="confirmBooking"
+                                >
+
+                                    {{ bookingInProgress
+                                        ? 'Booking...'
+                                        : 'Confirm Booking' }}
+
+                                </button>
+
+                            </div>
+
+                        </div>
+
+                    </div>
 
                 </div>
 
@@ -1098,17 +1330,48 @@ export default {
     name: 'StudentExamDetails',
 
     components: {
+
         Navbar,
+
         Sidebar
+
     },
 
     data() {
 
         return {
 
-            details: null,
+            // Examination Information
 
-            slotData: null,
+            examination: null,
+
+            course: null,
+
+            examiner: null,
+
+            instructions: '',
+
+            existingBooking: null,
+
+
+            // Rubric Information
+
+            rubric: [],
+
+            totalRubricQuestions: 0,
+
+            totalRubricMarks: 0,
+
+            totalRubricWeightage: 0,
+
+            rubricComplete: false,
+
+
+            // Slot Information
+
+            slots: [],
+
+            slotSummary: {},
 
             availableDates: [],
 
@@ -1116,19 +1379,37 @@ export default {
 
             statusFilter: '',
 
+
+            // Loading and Error States
+
             loading: false,
 
-            slotsLoading: false,
+            loadFailed: false,
 
             errorMessage: '',
 
-            slotsError: '',
+            slotsLoading: false,
 
-            infoMessage: '',
+            slotsLoadFailed: false,
+
+            slotsError: '',
 
             pageRequestId: 0,
 
-            slotRequestId: 0
+            slotsRequestId: 0,
+
+            componentActive: true,
+
+
+            // Booking Confirmation
+
+            showBookingModal: false,
+
+            selectedSlot: null,
+
+            bookingInProgress: false,
+
+            bookingError: ''
 
         }
 
@@ -1140,29 +1421,41 @@ export default {
 
         examId() {
 
-            return this.$route.params.examId
+            return Number(
+
+                this.$route.params.examId ??
+
+                this.$route.params.exam_id ??
+
+                this.$route.params.id
+
+            )
 
         },
 
 
-        // Retrieve Examination Information
+        // Existing Booking ID
 
-        examination() {
+        existingBookingId() {
 
-            return this.details?.examination || {}
+            return (
+
+                this.existingBooking?.id ||
+
+                this.existingBooking?.booking_id ||
+
+                this.examination?.existing_booking_id ||
+
+                null
+
+            )
 
         },
 
 
-        // Slot Statistics Cards
+        // Slot Statistics
 
         slotStatistics() {
-
-            if (!this.slotData) {
-
-                return []
-
-            }
 
             return [
 
@@ -1170,7 +1463,7 @@ export default {
 
                     title: 'Total Slots',
 
-                    value: this.slotData.total_slots,
+                    value: this.slotSummary.total_slots ?? 0,
 
                     color: 'text-dark'
 
@@ -1180,17 +1473,7 @@ export default {
 
                     title: 'Available Slots',
 
-                    value: this.slotData.available_slots,
-
-                    color: 'text-primary'
-
-                },
-
-                {
-
-                    title: 'Bookable Slots',
-
-                    value: this.slotData.bookable_slots,
+                    value: this.slotSummary.available_slots ?? 0,
 
                     color: 'text-success'
 
@@ -1200,7 +1483,7 @@ export default {
 
                     title: 'Full Slots',
 
-                    value: this.slotData.full_slots,
+                    value: this.slotSummary.full_slots ?? 0,
 
                     color: 'text-danger'
 
@@ -1208,41 +1491,23 @@ export default {
 
                 {
 
-                    title: 'Expired Slots',
-
-                    value: this.slotData.expired_slots,
-
-                    color: 'text-secondary'
-
-                },
-
-                {
-
                     title: 'Available Seats',
 
-                    value: this.slotData.total_available_seats,
+                    value:
 
-                    color: 'text-success'
+                        this.slotSummary.available_seats ??
+
+                        this.slotSummary.total_available_seats ??
+
+                        this.examination?.available_seats ??
+
+                        0,
+
+                    color: 'text-primary'
 
                 }
 
             ]
-
-        }
-
-    },
-
-    watch: {
-
-        // Reload when examination ID changes
-
-        examId() {
-
-            this.dateFilter = ''
-
-            this.statusFilter = ''
-
-            this.loadPage()
 
         }
 
@@ -1254,47 +1519,95 @@ export default {
 
     },
 
+    watch: {
+
+        examId() {
+
+            this.showBookingModal = false
+
+            this.selectedSlot = null
+
+            this.bookingError = ''
+
+            this.dateFilter = ''
+
+            this.statusFilter = ''
+
+            this.loadPage()
+
+        }
+
+    },
+
     beforeUnmount() {
 
-        // Ignore responses from unfinished requests
+        this.componentActive = false
 
         this.pageRequestId++
 
-        this.slotRequestId++
+        this.slotsRequestId++
 
     },
 
     methods: {
 
-        // Load Examination Details
+        // ==================================================
+        // Load Examination Page
+        // ==================================================
 
         async loadPage() {
 
             const requestId = ++this.pageRequestId
 
-            this.slotRequestId++
+            this.slotsRequestId++
 
             this.loading = true
 
-            this.slotsLoading = false
+            this.loadFailed = false
 
             this.errorMessage = ''
 
             this.slotsError = ''
 
-            this.infoMessage = ''
+            this.slotsLoading = false
 
-            this.details = null
+            this.examination = null
 
-            this.slotData = null
+            this.course = null
+
+            this.examiner = null
+
+            this.instructions = ''
+
+            this.existingBooking = null
+
+            this.rubric = []
+
+            this.totalRubricQuestions = 0
+
+            this.totalRubricMarks = 0
+
+            this.totalRubricWeightage = 0
+
+            this.rubricComplete = false
+
+            this.slots = []
+
+            this.slotSummary = {}
 
             this.availableDates = []
 
-            const examId = this.examId
-
             try {
 
-                if (!/^[1-9]\d*$/.test(String(examId))) {
+                if (
+
+                    !Number.isInteger(this.examId) ||
+
+                    this.examId <= 0
+
+                ) {
+
+                    this.loadFailed = true
 
                     this.errorMessage = 'Invalid examination ID.'
 
@@ -1304,7 +1617,7 @@ export default {
 
                 const response = await api.get(
 
-                    `/student/examinations/${examId}`
+                    `/student/examinations/${this.examId}`
 
                 )
 
@@ -1314,7 +1627,43 @@ export default {
 
                 }
 
-                this.details = response.data
+                const data = response.data
+
+                this.examination = data.examination
+
+                this.course = data.course || null
+
+                this.examiner = data.examiner || null
+
+                this.instructions = data.instructions || ''
+
+                this.existingBooking = data.existing_booking || null
+
+                this.rubric = Array.isArray(data.rubric)
+
+                    ? data.rubric
+
+                    : (data.rubric?.questions || [])
+
+                this.totalRubricQuestions =
+
+                    data.total_rubric_questions ??
+
+                    this.rubric.length
+
+                this.totalRubricMarks =
+
+                    data.total_rubric_marks ?? 0
+
+                this.totalRubricWeightage =
+
+                    data.total_rubric_weightage ?? 0
+
+                this.rubricComplete = Boolean(
+
+                    data.rubric_complete
+
+                )
 
                 await this.loadSlots()
 
@@ -1328,7 +1677,7 @@ export default {
 
                 }
 
-                this.details = null
+                this.loadFailed = true
 
                 if (!this.handleAuthError(error)) {
 
@@ -1336,7 +1685,7 @@ export default {
 
                         error.response?.data?.message ||
 
-                        'Unable to retrieve examination details.'
+                        'Unable to load examination details.'
 
                 }
 
@@ -1355,31 +1704,25 @@ export default {
         },
 
 
-        // Load Examination Slots
+        // ==================================================
+        // Retrieve Examination Slots
+        // ==================================================
 
         async loadSlots() {
 
-            if (this.slotsLoading || !this.details) {
-
-                return
-
-            }
-
-            const requestId = ++this.slotRequestId
-
-            const examId = this.examId
+            const requestId = ++this.slotsRequestId
 
             this.slotsLoading = true
 
-            this.slotsError = ''
+            this.slotsLoadFailed = false
 
-            this.infoMessage = ''
+            this.slotsError = ''
 
             const params = {}
 
             if (this.dateFilter) {
 
-                params.slot_date = this.dateFilter
+                params.date = this.dateFilter
 
             }
 
@@ -1393,35 +1736,86 @@ export default {
 
                 const response = await api.get(
 
-                    `/student/examinations/${examId}/slots`,
+                    `/student/examinations/${this.examId}/slots`,
 
                     { params }
 
                 )
 
-                if (requestId !== this.slotRequestId) {
+                if (requestId !== this.slotsRequestId) {
 
                     return
 
                 }
 
-                this.slotData = response.data
+                const data = response.data
 
-                this.availableDates =
+                this.slots = Array.isArray(data.slots)
 
-                    response.data.available_dates || []
+                    ? data.slots
+
+                    : []
+
+                this.slotSummary = data
+
+                this.availableDates = data.available_dates || []
+
+                // Update booking information if returned
+                // by the slots API
+
+                if (this.examination) {
+
+                    const fields = [
+
+                        'can_book',
+
+                        'booking_status',
+
+                        'booking_message',
+
+                        'available_slots',
+
+                        'available_seats',
+
+                        'existing_booking_id',
+
+                        'existing_booking_status'
+
+                    ]
+
+                    for (const field of fields) {
+
+                        if (data[field] !== undefined) {
+
+                            this.examination[field] = data[field]
+
+                        }
+
+                    }
+
+                }
+
+                if (data.existing_booking !== undefined) {
+
+                    this.existingBooking = data.existing_booking
+
+                }
 
             }
 
             catch (error) {
 
-                if (requestId !== this.slotRequestId) {
+                if (requestId !== this.slotsRequestId) {
 
                     return
 
                 }
 
-                this.slotData = null
+                this.slots = []
+
+                this.slotSummary = {}
+
+                this.slotsLoadFailed = true
 
                 if (!this.handleAuthError(error)) {
 
@@ -1437,7 +1831,7 @@ export default {
 
             finally {
 
-                if (requestId === this.slotRequestId) {
+                if (requestId === this.slotsRequestId) {
 
                     this.slotsLoading = false
 
@@ -1448,11 +1842,13 @@ export default {
         },
 
 
+        // ==================================================
         // Reset Slot Filters
+        // ==================================================
 
-        async resetSlotFilters() {
+        async resetFilters() {
 
-            if (this.slotsLoading) {
+            if (this.slotsLoading || this.bookingInProgress) {
 
                 return
 
@@ -1467,11 +1863,331 @@ export default {
         },
 
 
-        // Calculate Occupancy Percentage
+        // ==================================================
+        // Check Whether Slot Is Already Booked
+        // ==================================================
+
+        isMyBookedSlot(slot) {
+
+            const existingSlotId = this.existingBooking?.slot_id
+
+            const bookingStatus =
+
+                this.existingBooking?.booking_status ||
+
+                this.existingBooking?.status ||
+
+                this.examination?.existing_booking_status
+
+            if (
+
+                existingSlotId != null &&
+
+                Number(existingSlotId) === Number(slot.id) &&
+
+                ['Booked', 'Completed'].includes(bookingStatus)
+
+            ) {
+
+                return true
+
+            }
+
+            return Boolean(
+
+                slot.is_booked_by_student ||
+
+                slot.is_my_booking ||
+
+                slot.is_booked_by_me
+
+            )
+
+        },
+
+
+        // ==================================================
+        // Select Examination Slot
+        // ==================================================
+
+        selectSlot(slot) {
+
+            if (
+
+                !slot.can_book ||
+
+                this.slotsLoading ||
+
+                this.bookingInProgress
+
+            ) {
+
+                return
+
+            }
+
+            this.selectedSlot = slot
+
+            this.bookingError = ''
+
+            this.showBookingModal = true
+
+        },
+
+
+        // ==================================================
+        // Close Booking Confirmation
+        // ==================================================
+
+        closeBookingModal() {
+
+            if (this.bookingInProgress) {
+
+                return
+
+            }
+
+            this.showBookingModal = false
+
+            this.selectedSlot = null
+
+            this.bookingError = ''
+
+        },
+
+
+        // ==================================================
+        // Confirm Examination Booking
+        // ==================================================
+
+        async confirmBooking() {
+
+            if (
+
+                !this.selectedSlot ||
+
+                !this.selectedSlot.can_book ||
+
+                this.bookingInProgress
+
+            ) {
+
+                return
+
+            }
+
+            this.bookingInProgress = true
+
+            this.bookingError = ''
+
+            const slotId = Number(this.selectedSlot.id)
+
+            const examId = this.examId
+
+            let booking
+
+            try {
+
+                const response = await api.post(
+
+                    '/student/bookings',
+
+                    {
+
+                        slot_id: slotId
+
+                    }
+
+                )
+
+                booking = response.data.booking
+
+            }
+
+            catch (error) {
+
+                if (
+
+                    !this.componentActive ||
+
+                    this.examId !== examId
+
+                ) {
+
+                    return
+
+                }
+
+                if (!this.handleAuthError(error)) {
+
+                    this.bookingError =
+
+                        error.response?.data?.message ||
+
+                        'Unable to confirm booking. Refresh your bookings before retrying.'
+
+                    // Refresh slots when availability or
+                    // examination eligibility has changed
+
+                    if (
+
+                        error.response?.status === 409 ||
+
+                        error.response?.status === 404
+
+                    ) {
+
+                        await this.loadSlots()
+
+                        if (
+
+                            this.componentActive &&
+
+                            this.examId === examId &&
+
+                            this.selectedSlot
+
+                        ) {
+
+                            const updatedSlot = this.slots.find(
+
+                                slot => Number(slot.id) === slotId
+
+                            )
+
+                            this.selectedSlot = updatedSlot || {
+
+                                ...this.selectedSlot,
+
+                                can_book: false
+
+                            }
+
+                        }
+
+                    }
+
+                }
+
+                return
+
+            }
+
+            finally {
+
+                this.bookingInProgress = false
+
+            }
+
+            // Avoid navigating if the student has
+            // already left the examination page
+
+            if (
+
+                !this.componentActive ||
+
+                this.examId !== examId
+
+            ) {
+
+                return
+
+            }
+
+            this.showBookingModal = false
+
+            this.selectedSlot = null
+
+            // Booking is already saved by the backend
+
+            if (!booking?.id) {
+
+                this.errorMessage =
+
+                    'Booking request succeeded. Please check My Bookings.'
+
+                await this.loadPage()
+
+                return
+
+            }
+
+            await this.viewMyBooking(booking.id)
+
+        },
+
+
+        // ==================================================
+        // Navigate to My Bookings
+        // ==================================================
+
+        async viewMyBooking(bookingId) {
+
+            const destination = {
+
+                path: '/student/bookings'
+
+            }
+
+            if (bookingId) {
+
+                destination.query = {
+
+                    booking_id: bookingId
+
+                }
+
+            }
+
+            try {
+
+                await this.$router.push(destination)
+
+            }
+
+            catch {
+
+                this.errorMessage =
+
+                    'Unable to open My Bookings. Please use the sidebar.'
+
+            }
+
+        },
+
+
+        // ==================================================
+        // Calculate Occupied Seats
+        // ==================================================
+
+        occupiedSeats(slot) {
+
+            const capacity = Number(slot.capacity) || 0
+
+            const availableSeats =
+
+                Number(slot.available_seats) || 0
+
+            return Math.min(
+
+                capacity,
+
+                Math.max(0, capacity - availableSeats)
+
+            )
+
+        },
+
+
+        // ==================================================
+        // Calculate Seat Occupancy Percentage
+        // ==================================================
 
         occupancyPercentage(slot) {
 
-            if (slot.capacity <= 0) {
+            const capacity = Number(slot.capacity) || 0
+
+            if (capacity <= 0) {
 
                 return 0
 
@@ -1487,9 +2203,9 @@ export default {
 
                     Math.round(
 
-                        slot.booked_count /
+                        this.occupiedSeats(slot) /
 
-                        slot.capacity * 100
+                        capacity * 100
 
                     )
 
@@ -1500,11 +2216,19 @@ export default {
         },
 
 
-        // Examination Booking Status
+        // ==================================================
+        // Status Badge Classes
+        // ==================================================
 
-        bookingStatusClass(status) {
+        statusClass(status) {
 
             const classes = {
+
+                'Active': 'bg-success',
+
+                'Available': 'bg-success',
+
+                'Full': 'bg-danger',
 
                 'Booking Open': 'bg-success',
 
@@ -1514,32 +2238,21 @@ export default {
 
                 'Already Booked': 'bg-primary',
 
+                'Booked': 'bg-primary',
+
                 'Completed': 'bg-success',
+
+                'Cancelled': 'bg-danger',
 
                 'No Available Slots': 'bg-danger',
 
-                'Unavailable': 'bg-secondary'
-
-            }
-
-            return classes[status] || 'bg-secondary'
-
-        },
-
-
-        // Slot Status
-
-        slotStatusClass(status) {
-
-            const classes = {
-
-                'Available': 'bg-success',
-
-                'Full': 'bg-danger',
+                'Unavailable': 'bg-secondary',
 
                 'Expired': 'bg-secondary',
 
-                'Unavailable': 'bg-warning text-dark'
+                'Closed': 'bg-secondary',
+
+                'Upcoming': 'bg-primary'
 
             }
 
@@ -1548,161 +2261,9 @@ export default {
         },
 
 
-        // Disabled Booking Button Text
-
-        unavailableButtonText(slot) {
-
-            if (slot.status === 'Full') {
-
-                return 'Slot Full'
-
-            }
-
-            if (slot.status === 'Expired') {
-
-                return 'Slot Expired'
-
-            }
-
-            if (slot.status === 'Unavailable') {
-
-                return 'Slot Unavailable'
-
-            }
-
-            return 'Booking Unavailable'
-
-        },
-
-
-        // Select Examination Slot
-
-        selectSlot(slot) {
-
-            if (!slot.can_book || this.slotsLoading) {
-
-                return
-
-            }
-
-            // Actual booking will be implemented
-            // in the next booking management module
-
-            this.infoMessage =
-
-                `Slot #${slot.id} selected for ` +
-
-                `${this.formatDate(slot.slot_date)} at ` +
-
-                `${this.formatTime(slot.slot_time)} IST. ` +
-
-                'Booking confirmation will be available ' +
-
-                'in the next milestone. No seat has been reserved.'
-
-            window.scrollTo({
-
-                top: 0,
-
-                behavior: 'smooth'
-
-            })
-
-        },
-
-
-        // Navigate to Existing Booking
-
-        viewBooking() {
-
-            const booking = this.details?.existing_booking
-
-            if (!booking) {
-
-                return
-
-            }
-
-            const destination = {
-
-                path: '/student/bookings',
-
-                query: {
-
-                    booking_id: booking.id
-
-                }
-
-            }
-
-            const route = this.$router.resolve(destination)
-
-            if (route.matched.length === 0) {
-
-                this.infoMessage =
-
-                    'Booking management will be available ' +
-
-                    'in the next milestone.'
-
-                window.scrollTo({
-
-                    top: 0,
-
-                    behavior: 'smooth'
-
-                })
-
-                return
-
-            }
-
-            this.$router.push(destination)
-
-        },
-
-
-        // Navigate Back to Examinations
-
-        goBack() {
-
-            this.$router.push('/student/examinations')
-
-        },
-
-
-        // Validate Meeting Link
-
-        isSafeLink(value) {
-
-            if (!value) {
-
-                return false
-
-            }
-
-            try {
-
-                const url = new URL(value)
-
-                return ['http:', 'https:'].includes(
-
-                    url.protocol
-
-                )
-
-            }
-
-            catch {
-
-                return false
-
-            }
-
-        },
-
-
+        // ==================================================
         // Format Date
+        // ==================================================
 
         formatDate(value) {
 
@@ -1712,23 +2273,41 @@ export default {
 
             }
 
-            const [year, month, day] = value.split('-')
+            const datePart = String(value).split('T')[0]
+
+            const parts = datePart.split('-')
+
+            if (parts.length !== 3) {
+
+                return datePart
+
+            }
+
+            const [year, month, day] = parts
 
             return `${day}/${month}/${year}`
 
         },
 
 
+        // ==================================================
         // Format Time
+        // ==================================================
 
         formatTime(value) {
 
-            return value ? value.substring(0, 5) : '-'
+            return value
+
+                ? String(value).substring(0, 5)
+
+                : '-'
 
         },
 
 
-        // Format Date and Time
+        // ==================================================
+        // Format Examination Date and Time (IST)
+        // ==================================================
 
         formatDateTime(value) {
 
@@ -1738,7 +2317,9 @@ export default {
 
             }
 
-            const [datePart, timePart] = value.split('T')
+            const [datePart, timePart] =
+
+                String(value).replace(' ', 'T').split('T')
 
             return (
 
@@ -1753,7 +2334,9 @@ export default {
         },
 
 
+        // ==================================================
         // Handle Authentication Errors
+        // ==================================================
 
         handleAuthError(error) {
 
