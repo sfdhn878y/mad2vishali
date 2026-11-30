@@ -2762,6 +2762,182 @@ def get_student_examination_filters():
         'exam_types': examination_types,
         'booking_statuses': ['Booking Open', 'Not Yet Open', 'Booking Closed', 'Already Booked','Completed', 'No Available Slots', 'Unavailable']}), 200
 
+# Student Examination Details and Available Slots
+# Retrieve examination visible to students
+def get_student_visible_examination(exam_id):
+    return (get_student_visible_exam_query().filter(GradeXExam.id == exam_id).first())
+# Student Slot Booking Eligibility
+def check_student_slot_eligibility(slot, exam, student_id, exam_eligibility=None):
+    now = student_current_ist()
+    # Verify slot belongs to the examination
+    if slot.exam_id != exam.id:
+        return (False, 'Unavailable', 'Invalid examination slot.')
+    # Verify examination date
+    if not (exam.exam_start_date <= slot.slot_date<= exam.exam_end_date):
+        return (False, 'Unavailable', 'Slot is outside the examination period.')
+    # Check whether slot has already started
+    slot_start = datetime.combine(slot.slot_date, slot.slot_time)
+    if slot_start <= now:
+        return (False, 'Expired', 'This examination slot has already started.')
+    # Verify examiner account
+    examiner = db.session.get(GradeXUser, slot.examiner_id)
+    if (not examiner or examiner.role != 'examiner' or examiner.is_blocked):
+        return (False, 'Unavailable', 'The assigned examiner is unavailable.')
+    # Check remaining seat capacity
+    available_seats = get_slot_available_seats(slot)
+    if available_seats <= 0:
+        return (False, 'Full', 'All seats in this slot have been booked.')
+    # Check slot status
+    if slot.status != 'Available':
+        return (False, 'Unavailable', 'This slot is not currently available.')
+    # Check student examination eligibility
+    if exam_eligibility is None:
+        exam_eligibility = (check_student_exam_eligibility(exam, student_id))
+    can_book_exam, booking_status, booking_message = (exam_eligibility)
+    if not can_book_exam:
+        return (False, 'Available', booking_message)
+    # All booking conditions satisfied
+    return (True, 'Available', 'You can book this examination slot.')
+# Serialize Student Examination Slot
+def student_slot_to_dict(slot, exam, student_id, exam_eligibility=None):
+    examiner = db.session.get(GradeXUser, slot.examiner_id)
+    available_seats = get_slot_available_seats(slot)
+    occupied_seats = slot.capacity - available_seats
+    can_book, slot_status, booking_message = (check_student_slot_eligibility(slot, exam, student_id, exam_eligibility))
+    # Check whether student already booked this slot
+    existing_booking = GradeXBooking.query.filter(GradeXBooking.slot_id == slot.id,GradeXBooking.user_id == student_id,GradeXBooking.status.in_(['Booked', 'Completed'])).first()
+    return {
+        'id': slot.id,
+        'exam_id': slot.exam_id,
+        'exam_name': exam.exam_name,
+        'examiner_id': slot.examiner_id,
+        'examiner_name': (examiner.name if examiner else ''),
+        'slot_date': slot.slot_date.isoformat(),
+        'slot_time': slot.slot_time.isoformat(),
+        'end_time': slot.end_time.isoformat(),
+        'duration': exam.duration,
+        'capacity': slot.capacity,
+        'booked_count': occupied_seats,
+        'available_seats': available_seats,
+        'status': slot_status,
+        'can_book': can_book,
+        'booking_message': booking_message,
+        'is_my_booking': existing_booking is not None,
+        'existing_booking_id': (existing_booking.id if existing_booking else None),
+        'existing_booking_status': (existing_booking.status if existing_booking else None)}
+
+# Retrieve Student Examination Details
+@app.get('/api/student/examinations/<int:exam_id>')
+@student_required
+def get_student_examination_details(exam_id):
+    student_id = int(get_jwt_identity())
+    exam = get_student_visible_examination(exam_id)
+    if not exam:
+        return jsonify(message='Examination not found or unavailable'), 404
+    # Retrieve existing examination information
+    examination = student_exam_to_dict(exam, student_id)
+    # Retrieve course information
+    course = db.session.get(GradeXCourse,exam.course_id)
+    # Retrieve examiner information
+    examiner = db.session.get(GradeXUser,exam.examiner_id)
+    examiner_profile = (GradeXStaffProfile.query.filter_by(user_id=exam.examiner_id).first())
+    # Retrieve evaluation rubric
+    questions = GradeXQuestion.query.filter_by(exam_id=exam.i).order_by(GradeXQuestion.id).all()
+    # Display marks distribution without revealing
+   # actual examination questions
+    rubric = [{'criterion_number': index, 'marks': question.marks, 'weightage': question.weightage}for index, question in enumerate(questions, start=1)]
+    total_rubric_marks = sum(question.marks for question in questions)
+    total_rubric_weightage = sum(question.weightage for question in questions)
+    rubric_complete = (bool(questions) and total_rubric_marks == exam.max_marks and total_rubric_weightage == 100)
+    # Retrieve student-specific existing booking
+    existing_booking = get_student_exam_booking(student_id, exam.id)
+    existing_booking_details = (student_dashboard_booking_to_dict(existing_booking)if existing_booking else None)
+    return jsonify({
+        'examination': examination,
+        'course': {
+            'id': course.id if course else None,
+            'course_code': (course.course_code if course else ''),
+            'course_name': (course.course_name if course else ''),
+            'course_description': (course.course_description if course else ''),
+            'course_duration': (course.course_duration if course else None)},
+        'examiner': {
+            'id': examiner.id if examiner else None,
+            'name': examiner.name if examiner else '',
+            'department': (examiner_profile.department if examiner_profile else '')},
+        'instructions': exam.exam_description or '',
+        'rubric': rubric,
+        'total_rubric_questions': len(questions),
+        'total_rubric_marks': total_rubric_marks,
+        'total_rubric_weightage': total_rubric_weightage,
+        'rubric_complete': rubric_complete,
+        'existing_booking': existing_booking_details}), 200
+
+# Retrieve Student Examination Slots
+@app.get('/api/student/examinations/<int:exam_id>/slots')
+@student_required
+def get_student_examination_slots(exam_id):
+    student_id = int(get_jwt_identity())
+    exam = get_student_visible_examination(exam_id)
+    if not exam:
+        return jsonify(message='Examination not found or unavailable'), 404
+    # Retrieve optional filters
+    slot_date = request.args.get('slot_date','').strip()
+    status = request.args.get('status',  '').strip()
+    valid_statuses = ['Available', 'Full', 'Expired', 'Unavailable']
+    if status and status not in valid_statuses:
+        return jsonify(message='Invalid slot status filter'), 400
+   # Base slot query
+    query = GradeXSlot.query.filter_by(exam_id=exam.id)
+    # Filter by examination date
+    if slot_date:
+        try:
+            selected_date = date.fromisoformat(slot_date)
+        except (ValueError, TypeError):
+            return jsonify(message='Invalid slot date'), 400
+        query = query.filter(GradeXSlot.slot_date == selected_date)
+    # Retrieve slots
+    slots = query.order_by(GradeXSlot.slot_date, GradeXSlot.slot_time, GradeXSlot.id).all()
+    # Calculate examination eligibility once
+    exam_eligibility = check_student_exam_eligibility(exam, student_id)
+    can_book_exam, booking_status, booking_message = (exam_eligibility)
+    # Serialize slots
+    records = [student_slot_to_dict(slot, exam, student_id, exam_eligibility) for slot in slots]
+    # Calculate statistics before status filtering
+    total_slots = len(records)
+    available_slots = sum(1 for slot in records if slot['status'] == 'Available')
+    bookable_slots = sum(1 for slot in records if slot['can_book'])
+    full_slots = sum(1 for slot in records if slot['status'] == 'Full')
+    expired_slots = sum(1 for slot in records if slot['status'] == 'Expired')
+    unavailable_slots = sum(1 for slot in records if slot['status'] == 'Unavailable')
+    total_available_seats = sum(slot['available_seats'] for slot in records if slot['status'] == 'Available')
+    # Apply dynamically calculated status filter
+    if status:
+        records = [slot for slot in records if slot['status'] == status]
+    # Retrieve available date filter options
+    slot_dates = (db.session.query(GradeXSlot.slot_date).filter(GradeXSlot.exam_id == exam.id).distinct().order_by(GradeXSlot.slot_date).all())
+    available_dates = [value.isoformat() for (value,) in slot_dates]
+    return jsonify({
+        'exam_id': exam.id,
+        'exam_name': exam.exam_name,
+        'duration': exam.duration,
+        'exam_start_date': exam.exam_start_date.isoformat(),
+        'exam_end_date': exam.exam_end_date.isoformat(),
+        'booking_start_time': (exam.booking_start_time.isoformat()),
+        'booking_end_time': (exam.booking_end_time.isoformat()),
+        'can_book_exam': can_book_exam,
+        'booking_status': booking_status,
+        'booking_message': booking_message,
+        'total_slots': total_slots,
+        'available_slots': available_slots,
+        'bookable_slots': bookable_slots,
+        'full_slots': full_slots,
+        'expired_slots': expired_slots,
+        'unavailable_slots': unavailable_slots,
+        'total_available_seats': total_available_seats,
+        'available_dates': available_dates,
+        'matching_slots': len(records),
+        'slots': records}), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
