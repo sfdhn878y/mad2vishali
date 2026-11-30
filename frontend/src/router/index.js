@@ -26,6 +26,7 @@ import ExaminerProfile from '../views/examiner/Profile.vue'
 // Student Pages
 
 import StudentDashboard from '../views/student/Dashboard.vue'
+import StudentExaminations from '../views/student/Examinations.vue'
 const routes = [
 
     // Authentication Routes
@@ -180,6 +181,15 @@ const routes = [
     path: '/student/dashboard',
     name: 'StudentDashboard',
     component: StudentDashboard,
+    meta: {
+        requiresAuth: true,
+        role: 'student'
+    }
+},
+{
+    path: '/student/examinations',
+    name: 'StudentExaminations',
+    component: StudentExaminations,
     meta: {
         requiresAuth: true,
         role: 'student'

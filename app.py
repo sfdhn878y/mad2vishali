@@ -2593,6 +2593,175 @@ def get_student_dashboard():
         'recent_result_details': recent_result_details[:5],
         'recent_notifications': recent_notifications}), 200
 
+# Student Available Examinations
+# Get examinations visible to students
+def get_student_visible_exam_query():
+    return (GradeXExam.query.join(GradeXCourse,GradeXExam.course_id == GradeXCourse.id)
+        .join(GradeXUser,GradeXExam.examiner_id == GradeXUser.id)
+        .filter(GradeXExam.status == 'Active',GradeXExam.results_published.is_(False),GradeXCourse.status == 'Active',GradeXUser.role == 'examiner',GradeXUser.is_blocked.is_(False)))
+# Retrieve Existing Student Examination Booking
+def get_student_exam_booking(student_id, exam_id):
+    return (GradeXBooking.query.join(GradeXSlot,GradeXBooking.slot_id == GradeXSlot.id)
+        .filter(GradeXBooking.user_id == student_id,GradeXSlot.exam_id == exam_id,GradeXBooking.status.in_(['Booked','Completed'])).order_by(GradeXBooking.id.desc()).first())
+# Calculate Available Seats
+def get_slot_available_seats(slot):
+    occupied_seats = GradeXBooking.query.filter(GradeXBooking.slot_id == slot.id,GradeXBooking.status.in_(['Booked', 'Completed'])).count()
+    return max(slot.capacity - occupied_seats,0)
+# Check Student Examination Booking Eligibility
+def check_student_exam_eligibility(exam, student_id):
+    now = student_current_ist()
+    # Check existing booking
+    existing_booking = get_student_exam_booking(student_id, exam.id)
+    if existing_booking:
+        if existing_booking.status == 'Completed':
+            return (False, 'Completed', 'You have already completed this examination.')
+        return (False, 'Already Booked', 'You have already booked this examination.')
+    # Check examination status
+    if exam.status != 'Active':
+        return (False, 'Unavailable', 'This examination is not currently active.')
+    # Check result publication
+    if exam.results_published:
+        return (False, 'Unavailable', 'Results have already been published.')
+   # Check course status
+    course = db.session.get(GradeXCourse, exam.course_id)
+    if not course or course.status != 'Active':
+        return (False, 'Unavailable', 'The associated course is not active.')
+    # Check examiner account
+    examiner = db.session.get(GradeXUser, exam.examiner_id)
+    if (not examiner or examiner.role != 'examiner' or examiner.is_blocked):
+        return (False, 'Unavailable', 'The assigned examiner is unavailable.')
+    # Check examination period
+    if now.date() > exam.exam_end_date:
+        return (False, 'Booking Closed', 'The examination period has ended.')
+    # Check booking start time
+    if now < exam.booking_start_time:
+        return (False, 'Not Yet Open', 'The booking period has not started.')
+    # Check booking deadline
+    if now >= exam.booking_end_time:
+        return (False, 'Booking Closed', 'The booking deadline has passed.')
+    # Check administrator booking control
+    if not exam.booking_open:
+        return (False, 'Booking Closed', 'Booking is currently closed by the administrator.')
+    # Check rubric completeness
+    questions = GradeXQuestion.query.filter_by(exam_id=exam.id).all()
+    total_marks = sum(question.marks for question in questions)
+    total_weightage = sum(question.weightage for question in questions)
+    if (not questions or total_marks != exam.max_marks or total_weightage != 100):
+        return (False, 'Unavailable', 'The examination configuration is incomplete.')
+    # Check available slots
+    available_slots = get_student_bookable_slots(exam.id)
+    if not available_slots:
+        return (False, 'No Available Slots', 'No bookable slots are currently available.')
+    # All conditions satisfied
+    return (True, 'Booking Open', 'You are eligible to book this examination.')
+# Serialize Student Examination Information
+def student_exam_to_dict(exam, student_id):
+    course = db.session.get(GradeXCourse, exam.course_id)
+    examiner = db.session.get(GradeXUser, exam.examiner_id)
+    existing_booking = get_student_exam_booking(student_id, exam.id)
+    can_book, booking_status, booking_message = (check_student_exam_eligibility(exam, student_id))
+    # Retrieve total examination slots
+    total_slots = GradeXSlot.query.filter_by(exam_id=exam.id).count()
+    # Retrieve available future slots
+    available_slots = get_student_bookable_slots(exam.id)
+    # Calculate remaining seat capacity
+    available_seats = sum(get_slot_available_seats(slot) for slot in available_slots)
+    return {
+        'id': exam.id,
+        'exam_name': exam.exam_name,
+        'exam_description': exam.exam_description,
+        'exam_type': exam.exam_type,
+        'duration': exam.duration,
+        'max_marks': exam.max_marks,
+        'course_id': exam.course_id,
+        'course_code': (course.course_code if course else ''),
+        'course_name': (course.course_name if course else ''),
+        'examiner_id': exam.examiner_id,
+        'examiner_name': (examiner.name if examiner else ''),
+        'booking_start_time': (exam.booking_start_time.isoformat()),
+        'booking_end_time': (exam.booking_end_time.isoformat()),
+        'exam_start_date': (exam.exam_start_date.isoformat()),
+        'exam_end_date': (exam.exam_end_date.isoformat()),
+        'status': exam.status,
+        'booking_open': exam.booking_open,
+        'total_slots': total_slots,
+        'available_slots': len(available_slots),
+        'available_seats': available_seats,
+        'already_booked': existing_booking is not None,
+        'existing_booking_id': (existing_booking.id if existing_booking else None),
+        'existing_booking_status': (existing_booking.status if existing_booking else None),
+        'can_book': can_book,
+        'booking_status': booking_status,
+        'booking_message': booking_message}
+
+# Student Available Examinations API
+@app.get('/api/student/examinations')
+@student_required
+def get_student_examinations():
+    student_id = int(get_jwt_identity())
+    # Retrieve optional search and filter parameters
+    search = request.args.get('search', '').strip()
+    course_id = request.args.get('course_id', '').strip()
+    exam_type = request.args.get('exam_type','').strip()
+    booking_status = request.args.get('booking_status', '').strip()
+    # Validate booking status filter
+    valid_booking_statuses = ['Booking Open','Not Yet Open','Booking Closed','Already Booked','Completed','No Available Slots','Unavailable']
+    if (booking_status and booking_status not in valid_booking_statuses):
+        return jsonify(message='Invalid booking status filter'), 400
+    # Base examination query
+    query = get_student_visible_exam_query()
+    # Search by examination or course
+    if search:
+        search_pattern = f'%{search}%'
+        query = query.filter(
+            db.or_(GradeXExam.exam_name.ilike(search_pattern),GradeXExam.exam_description.ilike(search_pattern),
+                GradeXCourse.course_name.ilike(search_pattern),GradeXCourse.course_code.ilike(search_pattern)))
+    # Filter by course
+    if course_id:
+        try:
+            course_id = int(course_id)
+            if course_id <= 0:
+                raise ValueError
+        except (ValueError, TypeError):
+            return jsonify(message='Invalid course ID'), 400
+        query = query.filter(GradeXExam.course_id == course_id)
+   # Filter by examination type
+    if exam_type:
+        query = query.filter(db.func.lower(GradeXExam.exam_type)== exam_type.lower())
+    # Retrieve matching examinations
+    examinations = query.order_by(GradeXExam.booking_end_time, GradeXExam.id).all()
+    # Serialize examination information
+    records = [student_exam_to_dict(exam, student_id) for exam in examinations]
+    # Filter dynamically calculated booking status
+    if booking_status:
+        records = [record for record in records if record['booking_status'] == booking_status]
+   # Display bookable examinations first
+    records.sort(key=lambda record: (not record['can_book'], record['booking_end_time'], record['id']))
+    return jsonify(records), 200
+
+# Student Examination Filter Options API
+@app.get('/api/student/examinations/filters')
+@student_required
+def get_student_examination_filters():
+    examinations = (get_student_visible_exam_query().all())
+    courses = {}
+    exam_types = set()
+    for exam in examinations:
+        course = db.session.get(GradeXCourse, exam.course_id)
+        if course:
+            courses[course.id] = {
+                'id': course.id,
+                'course_code': course.course_code,
+                'course_name': course.course_name}
+        if exam.exam_type:
+            exam_types.add(exam.exam_type)
+    course_options = sorted(courses.values(), key=lambda course: course['course_name'].lower())
+    examination_types = sorted(exam_types, key=str.lower)
+    return jsonify({
+        'courses': course_options,
+        'exam_types': examination_types,
+        'booking_statuses': ['Booking Open', 'Not Yet Open', 'Booking Closed', 'Already Booked','Completed', 'No Available Slots', 'Unavailable']}), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
