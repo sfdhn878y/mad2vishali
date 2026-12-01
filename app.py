@@ -2953,13 +2953,14 @@ def update_slot_capacity_status(slot):
     # Ensure pending booking changes are included
     # in the occupied seat calculation
     db.session.flush()
-    available_seats = get_slot_available_seats(slot)
-    if slot.status in ['Available', 'Full']:
-        if available_seats <= 0:
-            slot.status = 'Full'
-        else:
-            slot.status = 'Available'
-    return available_seats
+    # Preserve Administrative Closure
+    if slot.status == 'Closed':
+        return 
+    booked_count = GradeXBooking.query.filter(GradeXBooking.slot_id == slot.id, GradeXBooking.status.in_(['Booked', 'Completed'])).count()
+    if booked_count >= slot.capacity:
+        slot.status = 'Full'
+    else:
+        slot.status = 'Available'
 # Create Student Notification
 def create_student_booking_alert(student_id, message):
     alert = GradeXAlert(user_id=student_id, message=message, is_read=False)
@@ -3990,6 +3991,294 @@ def change_student_password():
         db.session.rollback()
         app.logger.exception('Unable to change student password.')
         return jsonify({'message': 'Unable to change password.'}), 500
+
+# ADMIN SLOT MANAGEMENT
+# Calculate Slot Status
+def get_admin_slot_status(slot):
+    if slot.status == 'Closed':
+        return 'Closed'
+    slot_start = datetime.combine(slot.slot_date, slot.slot_time)
+    if slot_start <= student_current_ist():
+        return 'Expired'
+    if get_slot_available_seats(slot) == 0:
+        return 'Full'
+    return 'Available'
+
+# Check Slot Deletion Permission
+def check_admin_slot_deletion(slot):
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    if not exam:
+        return False, 'Examination not found.'
+    if exam.results_published or exam.status == 'Completed':
+        return False, 'Completed examination slots cannot be deleted.'
+    if exam.booking_open:
+        return False, 'Close examination booking before deleting slots.'
+    slot_start = datetime.combine(slot.slot_date, slot.slot_time)
+    if slot_start <= student_current_ist():
+        return False, 'Expired slots cannot be deleted.'
+    existing_booking = GradeXBooking.query.filter_by(slot_id=slot.id).first()
+    if existing_booking:
+        return False, 'Slot contains booking history and cannot be deleted.'
+    return True, 'Slot can be deleted.'
+
+# Check Slot Status Modification Permission
+def check_admin_slot_status_permission(slot):
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    if not exam:
+        return False, 'Examination not found.'
+    if exam.results_published or exam.status == 'Completed':
+        return False, 'Completed examination slots cannot be modified.'
+    slot_start = datetime.combine(slot.slot_date, slot.slot_time)
+    if slot_start <= student_current_ist():
+        return False, 'Expired slots cannot be modified.'
+    return True, 'Slot availability can be modified.'
+
+# Convert Admin Slot into Dictionary
+def admin_slot_to_dict(slot):
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    examiner = db.session.get(GradeXUser, slot.examiner_id)
+    course = (db.session.get(GradeXCourse, exam.course_id) if exam else None)
+    booked_count = GradeXBooking.query.filter(GradeXBooking.slot_id == slot.id,GradeXBooking.status.in_(['Booked', 'Completed'])).count()
+    completed_bookings = GradeXBooking.query.filter_by(slot_id=slot.id, status='Completed').count()
+    cancelled_bookings = GradeXBooking.query.filter_by(slot_id=slot.id, status='Cancelled').count()
+    available_seats = max(slot.capacity - booked_count,0)
+    occupancy_percentage = round((booked_count / slot.capacity) * 100, 2) if slot.capacity > 0 else 0
+    can_delete, deletion_message = (check_admin_slot_deletion(slot))
+    can_change_status, status_message = (check_admin_slot_status_permission(slot))
+    return {
+        'id': slot.id,
+        'exam_id': slot.exam_id,
+        'exam_name': exam.exam_name if exam else '',
+        'exam_type': exam.exam_type if exam else '',
+        'exam_status': exam.status if exam else '',
+        'course_id': course.id if course else None,
+        'course_code': course.course_code if course else '',
+        'course_name': course.course_name if course else '',
+        'examiner_id': slot.examiner_id,
+        'examiner_name': examiner.name if examiner else '',
+        'examiner_email': examiner.email if examiner else '',
+        'slot_date': slot.slot_date.isoformat(),
+        'slot_time': slot.slot_time.strftime('%H:%M'),
+        'end_time': slot.end_time.strftime('%H:%M'),
+        'duration': exam.duration if exam else 0,
+        'capacity': slot.capacity,
+        'booked_count': booked_count,
+        'available_seats': available_seats,
+        'completed_bookings': completed_bookings,
+        'cancelled_bookings': cancelled_bookings,
+        'occupancy_percentage': occupancy_percentage,
+        'meeting_link': slot.meeting_link or '',
+        'status': get_admin_slot_status(slot),
+        'stored_status': slot.status,
+        'booking_open': exam.booking_open if exam else False,
+        'results_published': (exam.results_published if exam else False),
+        'can_delete': can_delete,
+        'deletion_message': deletion_message,
+        'can_change_status': can_change_status,
+        'status_message': status_message}
+# GET ALL ADMIN SLOTS
+@app.route('/api/admin/slots', methods=['GET'])
+@admin_required
+def get_admin_slots():
+    search = request.args.get('search', '').strip()
+    exam_id = request.args.get('exam_id', '').strip()
+    examiner_id = request.args.get('examiner_id', '').strip()
+    status = request.args.get('status', '').strip()
+    slot_date = request.args.get('slot_date', '').strip()
+    query = GradeXSlot.query.join(GradeXExam,GradeXSlot.exam_id == GradeXExam.id).join(GradeXCourse,GradeXExam.course_id == GradeXCourse.id).join(GradeXUser, GradeXSlot.examiner_id == GradeXUser.id)
+    # Search by Exam, Course or Examiner
+    if search:
+        search_value = f'%{search}%'
+        query = query.filter(db.or_(GradeXExam.exam_name.ilike(search_value), GradeXCourse.course_name.ilike(search_value),GradeXCourse.course_code.ilike(search_value), GradeXUser.name.ilike(search_value)))
+    # Filter by Examination
+    if exam_id:
+        if not exam_id.isascii() or not exam_id.isdigit():
+            return jsonify({'message': 'Invalid examination ID.'}), 400
+        if int(exam_id) <= 0:
+            return jsonify({'message': 'Invalid examination ID.'}), 400
+        query = query.filter(GradeXSlot.exam_id == int(exam_id))
+    # Filter by Examiner
+    if examiner_id:
+        if not examiner_id.isascii() or not examiner_id.isdigit():
+            return jsonify({'message': 'Invalid examiner ID.'}), 400
+        if int(examiner_id) <= 0:
+            return jsonify({'message': 'Invalid examiner ID.'}), 400
+        query = query.filter(GradeXSlot.examiner_id == int(examiner_id))
+    # Filter by Slot Date
+    if slot_date:
+        try:
+            selected_date = date.fromisoformat(slot_date)
+        except ValueError:
+            return jsonify({'message': 'Invalid slot date.'}), 400
+        query = query.filter(GradeXSlot.slot_date == selected_date)
+    # Validate Status
+    allowed_statuses = ['Available', 'Full', 'Closed', 'Expired']
+    if status and status not in allowed_statuses:
+        return jsonify({'message': 'Invalid slot status.'}), 400
+    slots = query.order_by(GradeXSlot.slot_date.asc(), GradeXSlot.slot_time.asc(), GradeXSlot.id.asc()).all()
+    slot_data = [admin_slot_to_dict(slot) for slot in slots]
+    # Filter Dynamically Calculated Status
+    if status:
+        slot_data = [slot for slot in slot_data if slot['status'] == status]
+    return jsonify({'matching_slots': len(slot_data), 'slots': slot_data}), 200
+
+# GET ADMIN SLOT STATISTICS
+@app.route('/api/admin/slots/statistics', methods=['GET'])
+@admin_required
+def get_admin_slot_statistics():
+    slots = GradeXSlot.query.all()
+    slot_data = [admin_slot_to_dict(slot) for slot in slots]
+    total_capacity = sum(slot['capacity'] for slot in slot_data)
+    total_booked_seats = sum(slot['booked_count'] for slot in slot_data)
+    total_available_seats = sum(slot['available_seats'] for slot in slot_data if slot['status'] == 'Available')
+    occupancy_percentage = round((total_booked_seats / total_capacity) * 100,  2) if total_capacity > 0 else 0
+    return jsonify({
+        'total_slots': len(slot_data),
+        'available_slots': sum(slot['status'] == 'Available' for slot in slot_data),
+        'full_slots': sum(slot['status'] == 'Full' for slot in slot_data),
+        'closed_slots': sum(slot['status'] == 'Closed' for slot in slot_data),
+        'expired_slots': sum(slot['status'] == 'Expired' for slot in slot_data),
+        'total_capacity': total_capacity,
+        'total_booked_seats': total_booked_seats,
+        'total_available_seats': total_available_seats,
+        'total_completed_bookings': sum(slot['completed_bookings'] for slot in slot_data),
+        'total_cancelled_bookings': sum(slot['cancelled_bookings'] for slot in slot_data),'occupancy_percentage': occupancy_percentage}), 200
+
+# GET SLOT FILTER OPTIONS
+@app.route('/api/admin/slots/filters', methods=['GET'])
+@admin_required
+def get_admin_slot_filters():
+    examinations = GradeXExam.query.order_by(GradeXExam.exam_name.asc()).all()
+    examiners = GradeXUser.query.filter_by(role='examiner').order_by(GradeXUser.name.asc()).all()
+    return jsonify({'examinations': [{'id': exam.id, 'exam_name': exam.exam_name} for exam in examinations],
+        'examiners': [{'id': examiner.id, 'name': examiner.name} for examiner in examiners],
+        'statuses': ['Available', 'Full', 'Closed', 'Expired']}), 200
+
+# GET INDIVIDUAL SLOT DETAILS
+@app.route('/api/admin/slots/<int:slot_id>', methods=['GET'])
+@admin_required
+def get_admin_slot_details(slot_id):
+    slot = db.session.get(GradeXSlot, slot_id)
+    if not slot:
+        return jsonify({'message': 'Slot not found.'}), 404
+    return jsonify(admin_slot_to_dict(slot)), 200
+
+# GET STUDENTS BOOKED FOR A SLOT
+@app.route('/api/admin/slots/<int:slot_id>/bookings',methods=['GET'])
+@admin_required
+def get_admin_slot_bookings(slot_id):
+    slot = db.session.get(GradeXSlot, slot_id)
+    if not slot:
+        return jsonify({'message': 'Slot not found.'}), 404
+    bookings = GradeXBooking.query.filter_by(slot_id=slot_id).order_by(GradeXBooking.booking_date.desc()).all()
+    booking_data = []
+    for booking in bookings:
+        student = db.session.get(GradeXUser, booking.user_id)
+        profile = GradeXUserProfile.query.filter_by(user_id=booking.user_id).first()
+        effective_examiner_id = (booking.assigned_examiner_id if booking.assigned_examiner_id is not None else slot.examiner_id)
+        examiner = db.session.get(GradeXUser, effective_examiner_id)
+        evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id).first()
+        if booking.status == 'Cancelled':
+            evaluation_status = 'Not Applicable'
+        elif evaluation and evaluation.status == 'Submitted':
+            evaluation_status = 'Evaluated'
+        elif booking.status == 'Completed':
+            evaluation_status = 'Pending Evaluation'
+        else:
+            evaluation_status = 'Not Applicable'
+        booking_data.append({
+            'booking_id': booking.id,
+            'student_id': booking.user_id,
+            'student_name': student.name if student else '',
+            'student_email': student.email if student else '',
+            'student_phone': profile.phone if profile else '',
+            'student_is_blocked': (student.is_blocked if student else False),
+            'examiner_id': effective_examiner_id,
+            'examiner_name': examiner.name if examiner else '',
+            'booking_date': booking.booking_date.isoformat(),
+            'booking_status': booking.status,
+            'evaluation_status': evaluation_status})
+    return jsonify({'slot': admin_slot_to_dict(slot), 'total_records': len(booking_data), 'bookings': booking_data}), 200
+
+# CLOSE OR REOPEN SLOT
+@app.route('/api/admin/slots/<int:slot_id>/status',methods=['PATCH'])
+@admin_required
+def update_admin_slot_status(slot_id):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'message': 'Invalid request data.'}), 400
+    if set(data.keys()) != {'action'}:
+        return jsonify({'message': 'Only the action field is permitted.'}), 400
+    action = data.get('action')
+    if action not in ['close', 'reopen']:
+        return jsonify({'message': 'Action must be close or reopen.'}), 400
+    try:
+        # Prevent Conflicting Booking Operations
+        begin_booking_transaction()
+        slot = db.session.get(GradeXSlot,slot_id)
+        if not slot:
+            db.session.rollback()
+            return jsonify({'message': 'Slot not found.'}), 404
+        allowed, message = (check_admin_slot_status_permission(slot))
+        if not allowed:
+            db.session.rollback()
+            return jsonify({'message': message}), 409
+        if action == 'close':
+            if slot.status == 'Closed':
+                db.session.rollback()
+                return jsonify({'message': 'Slot is already closed.'}), 409
+            slot.status = 'Closed'
+            message = 'Slot closed successfully.'
+        else:
+            if slot.status != 'Closed':
+                db.session.rollback()
+                return jsonify({'message': 'Only closed slots can be reopened.'}), 409
+            if get_slot_available_seats(slot) == 0:
+                slot.status = 'Full'
+            else:
+                slot.status = 'Available'
+            message = 'Slot reopened successfully.'
+        db.session.flush()
+        slot_data = admin_slot_to_dict(slot)
+        db.session.commit()
+        return jsonify({'message': message, 'slot': slot_data}), 200
+    except OperationalError:
+        db.session.rollback()
+        app.logger.exception('Database error while updating slot status.')
+        return jsonify({'message': 'Database temporarily unavailable. Please try again.'}), 503
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Unable to update slot status.')
+        return jsonify({'message': 'Unable to update slot status.'}), 500
+
+# DELETE UNUSED SLOT
+@app.route('/api/admin/slots/<int:slot_id>',methods=['DELETE'])
+@admin_required
+def delete_admin_slot(slot_id):
+    try:
+        begin_booking_transaction()
+        slot = db.session.get(GradeXSlot,slot_id)
+        if not slot:
+            db.session.rollback()
+            return jsonify({'message': 'Slot not found.'}), 404
+        allowed, message = check_admin_slot_deletion(slot)
+        if not allowed:
+            db.session.rollback()
+            return jsonify({'message': message}), 409
+        db.session.delete(slot)
+        db.session.commit()
+        return jsonify({'message': 'Slot deleted successfully.'}), 200
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({'message': 'Slot contains associated records and cannot be deleted.'}), 409
+    except OperationalError:
+        db.session.rollback()
+        app.logger.exception('Database error while deleting slot.')
+        return jsonify({'message': 'Database temporarily unavailable. Please try again.'}), 503
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Unable to delete slot.')
+        return jsonify({'message': 'Unable to delete slot.'}), 500
 
 # Database and Admin Initialization
 if __name__ == '__main__':

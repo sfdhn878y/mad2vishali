@@ -12,6 +12,7 @@ import AdminExaminers from '../views/admin/Examiners.vue'
 import AdminExaminations from '../views/admin/Examinations.vue'
 import AdminRubrics from '../views/admin/Rubrics.vue'
 import AdminStudents from '../views/admin/Students.vue'
+import AdminSlots from '../views/admin/Slots.vue'
 
 // Examiner Pages
 
@@ -110,6 +111,15 @@ const routes = [
             role: 'admin'
         }
     },
+    {
+    path: '/admin/slots',
+    name: 'AdminSlots',
+    component: AdminSlots,
+    meta: {
+        requiresAuth: true,
+        role: 'admin'
+    }
+},
 
     // Examiner Routes
 
