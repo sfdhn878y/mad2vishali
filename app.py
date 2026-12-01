@@ -3718,6 +3718,247 @@ def get_student_history_details(booking_id):
         'total_questions': len(rubric_results),
         'evaluated_questions': sum(1 for question in rubric_results if question['awarded_marks'] is not None),'read_only': True}), 200
 
+
+# STUDENT NOTIFICATION MANAGEMENT
+# Retrieve Notifications Belonging to a Student
+def get_student_notification_query(student_id):
+    return GradeXAlert.query.filter_by(user_id=student_id)
+# Retrieve Individual Student Notification
+def get_student_owned_notification(notification_id, student_id):
+    return GradeXAlert.query.filter_by(id=notification_id, user_id=student_id).first()
+# Calculate Notification Statistics
+def calculate_student_notification_statistics(student_id):
+
+    query = get_student_notification_query(student_id)
+
+    total_notifications = query.count()
+
+    unread_notifications = query.filter(GradeXAlert.is_read.is_(False)).count()
+
+    read_notifications = query.filter(GradeXAlert.is_read.is_(True)).count()
+
+    return {'total_notifications': total_notifications, 'read_notifications': read_notifications, 'unread_notifications': unread_notifications}
+
+
+# GET STUDENT NOTIFICATIONS
+
+
+@app.route('/api/student/notifications',methods=['GET'])
+@student_required
+def get_student_notifications():
+
+    student_id = int(get_jwt_identity())
+
+    # Retrieve Search and Filter Parameters
+
+    search = request.args.get('search', '').strip()
+
+    status = request.args.get('status', '').strip().lower()
+
+    # Validate Notification Status
+
+    valid_statuses = ['', 'all', 'read', 'unread']
+
+    if status not in valid_statuses:
+
+        return jsonify({'message': 'Invalid notification status.'}), 400
+
+    # Retrieve Student Notifications
+
+    query = get_student_notification_query(student_id)
+
+    # Search Notification Messages
+
+    if search:
+
+        query = query.filter(GradeXAlert.message.ilike(f'%{search}%'))
+
+    # Filter Read Notifications
+
+    if status == 'read':
+
+        query = query.filter(GradeXAlert.is_read.is_(True))
+
+    # Filter Unread Notifications
+
+    elif status == 'unread':
+
+        query = query.filter(GradeXAlert.is_read.is_(False))
+
+    # Retrieve Latest Notifications First
+
+    notifications = query.order_by(GradeXAlert.created_at.desc(), GradeXAlert.id.desc()).all()
+
+    # Convert Notifications into Dictionaries
+
+    notification_list = [student_alert_to_dict(notification) for notification in notifications]
+
+    # Retrieve Overall Notification Statistics
+
+    statistics = calculate_student_notification_statistics(student_id)
+
+    return jsonify({'statistics': statistics, 'matching_notifications': len(notification_list), 'notifications': notification_list}), 200
+
+# GET STUDENT NOTIFICATION STATISTICS
+
+
+@app.route('/api/student/notifications/statistics',methods=['GET'])
+@student_required
+def get_student_notification_statistics():
+
+    student_id = int(get_jwt_identity())
+
+    statistics = calculate_student_notification_statistics(student_id)
+
+    return jsonify(statistics), 200
+
+# GET INDIVIDUAL STUDENT NOTIFICATION
+
+
+@app.route('/api/student/notifications/<int:notification_id>',methods=['GET'])
+@student_required
+def get_student_notification_details(notification_id):
+
+    student_id = int(get_jwt_identity())
+
+    # Verify Notification Ownership
+
+    notification = get_student_owned_notification(notification_id,student_id)
+
+    if not notification:
+
+        return jsonify({'message': 'Notification not found.'}), 404
+
+    return jsonify(student_alert_to_dict(notification)), 200
+
+
+
+# MARK INDIVIDUAL NOTIFICATION AS READ
+
+
+@app.route('/api/student/notifications/<int:notification_id>/read',methods=['PATCH'])
+@student_required
+def mark_student_notification_as_read(notification_id):
+
+    student_id = int(get_jwt_identity())
+
+    # Verify Notification Ownership
+
+    notification = get_student_owned_notification(notification_id,student_id)
+
+    if not notification:
+
+        return jsonify({'message': 'Notification not found.'}), 404
+
+    try:
+
+        # Check Whether Notification Is Already Read
+
+        already_read = notification.is_read
+
+        # Update Notification Status
+
+        notification.is_read = True
+
+        db.session.flush()
+
+        notification_data = student_alert_to_dict(notification)
+
+        statistics = calculate_student_notification_statistics(student_id)
+
+        # Save Changes
+
+        db.session.commit()
+
+        message = ('Notification is already marked as read.' if already_read else 'Notification marked as read successfully.')
+
+        return jsonify({'message': message, 'notification': notification_data, 'statistics': statistics}), 200
+
+    except Exception:
+
+        db.session.rollback()
+
+        app.logger.exception('Unable to mark notification as read.')
+
+        return jsonify({'message': 'Unable to update notification.'}), 500
+
+
+# MARK ALL STUDENT NOTIFICATIONS AS READ
+
+@app.route('/api/student/notifications/read-all', methods=['PATCH'])
+@student_required
+def mark_all_student_notifications_as_read():
+
+    student_id = int(get_jwt_identity())
+
+    try:
+
+        # Update Only Unread Notifications
+        # Belonging to the Current Student
+
+        updated_count = GradeXAlert.query.filter(GradeXAlert.user_id == student_id,GradeXAlert.is_read.is_(False)).update({GradeXAlert.is_read: True},synchronize_session=False)
+
+        statistics = calculate_student_notification_statistics(student_id)
+
+        # Save Changes
+
+        db.session.commit()
+
+        message = ('All notifications are already marked as read.' if updated_count == 0 else 'All notifications marked as read successfully.')
+
+        return jsonify({'message': message, 'updated_count': updated_count, 'statistics': statistics}), 200
+
+    except Exception:
+
+        db.session.rollback()
+
+        app.logger.exception('Unable to mark all notifications as read.')
+
+        return jsonify({'message': 'Unable to update notifications.'}), 500
+
+
+# DELETE INDIVIDUAL STUDENT NOTIFICATION
+
+
+@app.route('/api/student/notifications/<int:notification_id>',methods=['DELETE'])
+@student_required
+def delete_student_notification(notification_id):
+
+    student_id = int(get_jwt_identity())
+
+    # Verify Notification Ownership
+
+    notification = get_student_owned_notification(notification_id, student_id)
+
+    if not notification:
+
+        return jsonify({'message': 'Notification not found.'}), 404
+
+    try:
+
+        # Delete Notification
+
+        db.session.delete(notification)
+
+        db.session.flush()
+
+        statistics = calculate_student_notification_statistics(student_id)
+
+        # Save Changes
+
+        db.session.commit()
+
+        return jsonify({'message': 'Notification deleted successfully.', 'deleted_notification_id': notification_id, 'statistics': statistics}), 200
+
+    except Exception:
+
+        db.session.rollback()
+
+        app.logger.exception('Unable to delete notification.')
+
+        return jsonify({'message': 'Unable to delete notification.'}), 500
+
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():

@@ -31,6 +31,7 @@ import StudentExamDetails from '../views/student/ExamDetails.vue'
 import StudentMyBookings from '../views/student/MyBookings.vue'
 import StudentResults from '../views/student/Results.vue'
 import StudentHistory from '../views/student/History.vue'
+import StudentNotifications from '../views/student/Notifications.vue'
 const routes = [
 
     // Authentication Routes
@@ -230,6 +231,15 @@ const routes = [
     path: '/student/history',
     name: 'StudentHistory',
     component: StudentHistory,
+    meta: {
+        requiresAuth: true,
+        role: 'student'
+    }
+},
+{
+    path: '/student/notifications',
+    name: 'StudentNotifications',
+    component: StudentNotifications,
     meta: {
         requiresAuth: true,
         role: 'student'
