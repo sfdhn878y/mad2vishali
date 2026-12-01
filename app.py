@@ -3477,6 +3477,247 @@ def get_student_result_details(booking_id):
         'total_questions': len(questions),
         'evaluated_questions': sum(1 for question in rubric_results if question['awarded_marks'] is not None),'read_only': True}), 200
 
+# STUDENT EXAMINATION HISTORY MANAGEMENT
+# Retrieve Student Examination History
+def get_student_history_query(student_id):
+    return (GradeXBooking.query.join(GradeXSlot,GradeXBooking.slot_id == GradeXSlot.id)
+        .join(GradeXExam,GradeXSlot.exam_id == GradeXExam.id).join(GradeXCourse, GradeXExam.course_id == GradeXCourse.id)
+        .filter(GradeXBooking.user_id == student_id, GradeXBooking.status.in_(['Completed', 'Cancelled'])))
+# Convert History Record into Dictionary
+def student_history_to_dict(booking):
+    # Reuse Existing Student Booking Serializer
+    record = student_booking_to_dict(booking)
+    slot = db.session.get(GradeXSlot, booking.slot_id)
+    exam = db.session.get(GradeXExam, slot.exam_id)
+    evaluation = None
+    if booking.status == 'Completed':
+        evaluation = GradeXEvaluation.query.filter_by(booking_id=booking.id, student_id=booking.user_id, status='Submitted').first()
+    # Check Whether Results Can Be Displayed
+    result_available = (booking.status == 'Completed' and evaluation is not None and exam.results_published)
+    # Default Result Information
+    record.update({
+        'result_available': bool(result_available),
+        'total_marks': None,
+        'percentage': None,
+        'remarks': None,
+        'evaluation_date': None,
+        'read_only': True})
+    # History Records Cannot Be Modified
+    record['can_cancel'] = False
+    record['meeting_link'] = ''
+    record['cancellation_message'] = ('Historical records cannot be modified.')
+    # Cancelled Booking
+    if booking.status == 'Cancelled':
+        record['evaluation_status'] = 'Not Applicable'
+        return record
+    # Pending Evaluation
+    if not evaluation:
+        record['evaluation_status'] = 'Pending Evaluation'
+        return record
+    # Evaluation Submitted but Not Published
+    if not exam.results_published:
+        record['evaluation_status'] = 'Awaiting Publication'
+        return record
+    # Published Result
+    examiner = db.session.get(GradeXUser,evaluation.examiner_id)
+    record.update({
+        'evaluation_status': 'Published',
+        'total_marks': evaluation.total_marks,
+        'max_marks': exam.max_marks,
+        'percentage': calculate_student_result_percentage(evaluation.total_marks,exam.max_marks),
+        'remarks': evaluation.remarks or '',
+        'evaluation_date': (evaluation.evaluation_date.isoformat() if evaluation.evaluation_date else None),
+        'examiner_id': evaluation.examiner_id,
+        'examiner_name': (examiner.name if examiner else 'Unavailable')})
+    return record
+
+# GET STUDENT EXAMINATION HISTORY
+@app.route('/api/student/history',methods=['GET'])
+@student_required
+def get_student_history():
+    student_id = int(get_jwt_identity())
+    # Retrieve Search and Filter Parameters
+    search = request.args.get('search','').strip()
+    course_id = request.args.get('course_id','').strip()
+    exam_type = request.args.get('exam_type','').strip()
+    booking_status = request.args.get('booking_status','').strip()
+    evaluation_status = request.args.get('evaluation_status','').strip()
+    start_date = request.args.get('start_date','').strip()
+    end_date = request.args.get('end_date','').strip()
+    # Validate Booking Status
+    valid_booking_statuses = ['Completed', 'Cancelled']
+    if (booking_status and booking_status not in valid_booking_statuses):
+        return jsonify({'message': 'Invalid booking status.'}), 400
+    # Validate Evaluation Status
+    valid_evaluation_statuses = ['Pending Evaluation', 'Awaiting Publication', 'Published', 'Not Applicable']
+    if (evaluation_status and evaluation_status not in valid_evaluation_statuses):
+        return jsonify({'message': 'Invalid evaluation status.'}), 400
+    # Validate Course ID
+    if course_id:
+        if not course_id.isascii() or not course_id.isdigit():
+            return jsonify({'message': 'Invalid course ID.'}), 400
+        if int(course_id) <= 0:
+            return jsonify({'message': 'Invalid course ID.'}), 400
+    # Validate Date Range
+    parsed_start_date = None
+    parsed_end_date = None
+    try:
+        if start_date:
+            parsed_start_date = date.fromisoformat(start_date)
+        if end_date:
+            parsed_end_date = date.fromisoformat(end_date)
+    except ValueError:
+        return jsonify({'message': ('Invalid date format. ' 'Use YYYY-MM-DD.')}), 400
+    if (parsed_start_date and parsed_end_date and parsed_start_date > parsed_end_date):
+        return jsonify({'message': ('Start date cannot be later than end date.')}), 400
+    # Retrieve Student History Query
+    query = get_student_history_query(student_id)
+    # Search by Examination or Course
+    if search:
+        search_value = f'%{search}%'
+        query = query.filter(GradeXExam.exam_name.ilike(search_value) | GradeXCourse.course_name.ilike(search_value) | GradeXCourse.course_code.ilike(search_value))
+    # Filter by Course
+    if course_id:
+        query = query.filter(GradeXExam.course_id == int(course_id))
+    # Filter by Examination Type
+    if exam_type:
+        query = query.filter(GradeXExam.exam_type.ilike(exam_type))
+    # Filter by Booking Status
+    if booking_status:
+        query = query.filter(GradeXBooking.status == booking_status)
+    # Filter by Examination Start Date
+    if parsed_start_date:
+        query = query.filter(GradeXSlot.slot_date >= parsed_start_date)
+    # Filter by Examination End Date
+    if parsed_end_date:
+        query = query.filter(GradeXSlot.slot_date <= parsed_end_date)
+    # Retrieve Records in Reverse Chronological Order
+    bookings = query.order_by(GradeXSlot.slot_date.desc(), GradeXSlot.slot_time.desc(), GradeXBooking.id.desc()).all()
+    history = []
+    for booking in bookings:
+        record = student_history_to_dict(booking)
+        # Filter by Derived Evaluation Status
+        if (evaluation_status and record['evaluation_status'] != evaluation_status):
+            continue
+        history.append(record)
+    return jsonify({'matching_records': len(history),'history': history}), 200
+
+# GET STUDENT HISTORY STATISTICS
+@app.route('/api/student/history/statistics',methods=['GET'])
+@student_required
+def get_student_history_statistics():
+    student_id = int(get_jwt_identity())
+    bookings = get_student_history_query(student_id).all()
+    history = [student_history_to_dict(booking) for booking in bookings]
+    completed_bookings = [record for record in history if record['booking_status'] == 'Completed']
+    cancelled_bookings = [record for record in history if record['booking_status'] == 'Cancelled']
+    pending_evaluations = [record for record in completed_bookings if record['evaluation_status'] == 'Pending Evaluation']
+    unpublished_results = [record for record in completed_bookings if record['evaluation_status'] == 'Awaiting Publication']
+    published_results = [record for record in completed_bookings if record['result_available']]
+    # Calculate Published Performance Statistics
+    percentages = [record['percentage'] for record in published_results if record['percentage'] is not None]
+    total_marks_obtained = sum(record['total_marks'] for record in published_results)
+    total_max_marks = sum(record['max_marks'] for record in published_results)
+    average_percentage = (round(sum(percentages) / len(percentages), 2)if percentages else None)
+    highest_percentage = (max(percentages) if percentages else None)
+    lowest_percentage = (min(percentages) if percentages else None)
+    overall_percentage = (calculate_student_result_percentage(total_marks_obtained, total_max_marks) if total_max_marks > 0 else None)
+    # Count Unique Examinations
+    total_examinations = len({record['exam_id'] for record in history})
+    # Count Courses with Historical Records
+    total_courses = len({record['course_id'] for record in history})
+    # Count Unique Completed Examinations
+    unique_completed_examinations = len({record['exam_id'] for record in completed_bookings})
+    # Retrieve Most Recent Completed Examination
+    last_completed_date = max((record['slot_date'] for record in completed_bookings if record['slot_date']),default=None)
+    return jsonify({
+        'total_records': len(history),
+        'completed_bookings': len(completed_bookings),
+        'cancelled_bookings': len(cancelled_bookings),
+        'pending_evaluations': len(pending_evaluations),
+        'unpublished_results': len(unpublished_results),
+        'published_results': len(published_results),
+        'total_examinations': total_examinations,
+        'unique_completed_examinations': (unique_completed_examinations),
+        'total_courses': total_courses,
+        'total_marks_obtained': total_marks_obtained,
+        'total_max_marks': total_max_marks,
+        'average_percentage': average_percentage,
+        'overall_percentage': overall_percentage,
+        'highest_percentage': highest_percentage,
+        'lowest_percentage': lowest_percentage,
+        'last_completed_date': last_completed_date}), 200
+
+# GET STUDENT HISTORY FILTER OPTIONS
+@app.route('/api/student/history/filters',methods=['GET'])
+@student_required
+def get_student_history_filters():
+    student_id = int(get_jwt_identity())
+    bookings = get_student_history_query(student_id).all()
+    courses = {}
+    exam_types = set()
+    examination_dates = []
+    for booking in bookings:
+        slot = db.session.get(GradeXSlot,booking.slot_id)
+        exam = db.session.get(GradeXExam,slot.exam_id)
+        course = db.session.get(GradeXCourse,exam.course_id)
+        # Collect Unique Courses
+        courses[course.id] = {'id': course.id,'course_code': course.course_code,'course_name': course.course_name}
+       # Collect Unique Examination Types
+        exam_types.add(exam.exam_type)
+        # Collect Examination Dates
+        examination_dates.append(slot.slot_date)
+    course_list = sorted(courses.values(),key=lambda course: course['course_name'].lower())
+    return jsonify({
+        'courses': course_list,
+        'exam_types': sorted(exam_types),
+        'booking_statuses': ['Completed', 'Cancelled'],
+        'evaluation_statuses': ['Pending Evaluation', 'Awaiting Publication', 'Published', 'Not Applicable'],
+        'earliest_exam_date': (min(examination_dates).isoformat() if examination_dates else None),
+        'latest_exam_date': (max(examination_dates).isoformat() if examination_dates else None)}), 200
+
+# GET INDIVIDUAL STUDENT HISTORY RECORD
+@app.route('/api/student/history/<int:booking_id>', methods=['GET'])
+@student_required
+def get_student_history_details(booking_id):
+    student_id = int(get_jwt_identity())
+    # Verify Ownership and Historical Booking Status
+    booking = get_student_history_query(student_id).filter(GradeXBooking.id == booking_id).first()
+    if not booking:
+        return jsonify({'message': 'Examination history record not found.'}), 404
+    # Retrieve History Information
+    record = student_history_to_dict(booking)
+    result_details = None
+    rubric_results = []
+   # Retrieve Detailed Marks Only for Published Results
+    if record['result_available']:
+        slot = db.session.get(GradeXSlot, booking.slot_id)
+        exam = db.session.get(GradeXExam,slot.exam_id)
+        result_details = student_result_to_dict(booking)
+        # Retrieve Rubric Questions
+        questions = GradeXQuestion.query.filter_by(exam_id=exam.id).order_by(GradeXQuestion.id.asc()).all()
+        # Retrieve Awarded Marks
+        marks = GradeXMark.query.filter_by(booking_id=booking.id).all()
+        marks_by_question = {mark.question_id: mark.marks for mark in marks}
+        for question in questions:
+            awarded_marks = marks_by_question.get(question.id)
+            percentage = (calculate_student_result_percentage(awarded_marks, question.marks)if awarded_marks is not None else None)
+            rubric_results.append({
+                'question_id': question.id,
+                'question': question.question,
+                'description': question.description or '',
+                'max_marks': question.marks,
+                'weightage': question.weightage,
+                'awarded_marks': awarded_marks,
+                'percentage': percentage})
+    # Return Read-Only Historical Information
+    return jsonify({
+        'history_record': record,
+        'result_details': result_details,
+        'rubric_results': rubric_results,
+        'total_questions': len(rubric_results),
+        'evaluated_questions': sum(1 for question in rubric_results if question['awarded_marks'] is not None),'read_only': True}), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
