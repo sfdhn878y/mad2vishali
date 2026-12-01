@@ -806,17 +806,28 @@ def update_examination_controls(exam_id):
 @app.delete('/api/examinations/<int:exam_id>')
 @admin_required
 def delete_examination(exam_id):
-    exam = db.session.get(GradeXExam,exam_id)
+    exam = db.session.get(GradeXExam, exam_id)
+    # Check whether the examination exists
     if not exam:
         return jsonify(message='Examination not found'), 404
+    # Prevent deletion of published examinations
     if exam.results_published:
         return jsonify(message='Cannot delete examination with published results'), 409
+    # Prevent deletion of completed examinations
+    if exam.status.lower() == 'completed':
+        return jsonify(message='Cannot delete a completed examination'), 409
+    # Ensure examination controls are closed
     if exam.slot_open or exam.booking_open:
         return jsonify(message='Close examination controls before deleting'), 409
-    existing_slot = GradeXSlot.query.filter_by(exam_id=exam_id).first()
-    existing_question = GradeXQuestion.query.filter_by(exam_id=exam_id).first()
-    if existing_slot or existing_question:
-       return jsonify(message='Cannot delete examination with associated slots or rubric questions'), 409
+    # Check whether any student booking exists
+    existing_booking = GradeXBooking.query.join(GradeXSlot,GradeXBooking.slot_id == GradeXSlot.id).filter(GradeXSlot.exam_id == exam_id).first()
+    if existing_booking:
+        return jsonify(message='Cannot delete examination with student booking history'), 409
+    # Protect marks associated with examination rubrics
+    existing_mark = GradeXMark.query.join(GradeXQuestion,GradeXMark.question_id == GradeXQuestion.id).filter(GradeXQuestion.exam_id == exam_id).first()
+    if existing_mark:
+        return jsonify(message='Cannot delete examination with student marks'), 409
+    # Delete examination and unused associated records
     try:
         db.session.delete(exam)
         db.session.commit()
