@@ -2853,7 +2853,7 @@ def get_student_examination_details(exam_id):
     examiner = db.session.get(GradeXUser,exam.examiner_id)
     examiner_profile = (GradeXStaffProfile.query.filter_by(user_id=exam.examiner_id).first())
     # Retrieve evaluation rubric
-    questions = GradeXQuestion.query.filter_by(exam_id=exam.i).order_by(GradeXQuestion.id).all()
+    questions = GradeXQuestion.query.filter_by(exam_id=exam.id).order_by(GradeXQuestion.id).all()
     # Display marks distribution without revealing
    # actual examination questions
     rubric = [{'criterion_number': index, 'marks': question.marks, 'weightage': question.weightage}for index, question in enumerate(questions, start=1)]
