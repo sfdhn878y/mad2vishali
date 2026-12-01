@@ -3728,236 +3728,268 @@ def get_student_owned_notification(notification_id, student_id):
     return GradeXAlert.query.filter_by(id=notification_id, user_id=student_id).first()
 # Calculate Notification Statistics
 def calculate_student_notification_statistics(student_id):
-
     query = get_student_notification_query(student_id)
-
     total_notifications = query.count()
-
     unread_notifications = query.filter(GradeXAlert.is_read.is_(False)).count()
-
     read_notifications = query.filter(GradeXAlert.is_read.is_(True)).count()
-
     return {'total_notifications': total_notifications, 'read_notifications': read_notifications, 'unread_notifications': unread_notifications}
 
-
 # GET STUDENT NOTIFICATIONS
-
-
 @app.route('/api/student/notifications',methods=['GET'])
 @student_required
 def get_student_notifications():
-
     student_id = int(get_jwt_identity())
-
     # Retrieve Search and Filter Parameters
-
     search = request.args.get('search', '').strip()
-
     status = request.args.get('status', '').strip().lower()
-
     # Validate Notification Status
-
     valid_statuses = ['', 'all', 'read', 'unread']
-
     if status not in valid_statuses:
-
         return jsonify({'message': 'Invalid notification status.'}), 400
-
     # Retrieve Student Notifications
-
     query = get_student_notification_query(student_id)
-
     # Search Notification Messages
-
     if search:
-
         query = query.filter(GradeXAlert.message.ilike(f'%{search}%'))
-
     # Filter Read Notifications
-
     if status == 'read':
-
         query = query.filter(GradeXAlert.is_read.is_(True))
-
     # Filter Unread Notifications
-
     elif status == 'unread':
-
         query = query.filter(GradeXAlert.is_read.is_(False))
-
     # Retrieve Latest Notifications First
-
     notifications = query.order_by(GradeXAlert.created_at.desc(), GradeXAlert.id.desc()).all()
-
     # Convert Notifications into Dictionaries
-
     notification_list = [student_alert_to_dict(notification) for notification in notifications]
-
     # Retrieve Overall Notification Statistics
-
     statistics = calculate_student_notification_statistics(student_id)
-
     return jsonify({'statistics': statistics, 'matching_notifications': len(notification_list), 'notifications': notification_list}), 200
 
 # GET STUDENT NOTIFICATION STATISTICS
-
-
 @app.route('/api/student/notifications/statistics',methods=['GET'])
 @student_required
 def get_student_notification_statistics():
-
     student_id = int(get_jwt_identity())
-
     statistics = calculate_student_notification_statistics(student_id)
-
     return jsonify(statistics), 200
 
 # GET INDIVIDUAL STUDENT NOTIFICATION
-
-
 @app.route('/api/student/notifications/<int:notification_id>',methods=['GET'])
 @student_required
 def get_student_notification_details(notification_id):
-
     student_id = int(get_jwt_identity())
-
     # Verify Notification Ownership
-
     notification = get_student_owned_notification(notification_id,student_id)
-
     if not notification:
-
         return jsonify({'message': 'Notification not found.'}), 404
-
     return jsonify(student_alert_to_dict(notification)), 200
 
-
-
 # MARK INDIVIDUAL NOTIFICATION AS READ
-
-
 @app.route('/api/student/notifications/<int:notification_id>/read',methods=['PATCH'])
 @student_required
 def mark_student_notification_as_read(notification_id):
-
     student_id = int(get_jwt_identity())
-
     # Verify Notification Ownership
-
     notification = get_student_owned_notification(notification_id,student_id)
-
     if not notification:
-
         return jsonify({'message': 'Notification not found.'}), 404
-
     try:
-
         # Check Whether Notification Is Already Read
-
         already_read = notification.is_read
-
         # Update Notification Status
-
         notification.is_read = True
-
         db.session.flush()
-
         notification_data = student_alert_to_dict(notification)
-
         statistics = calculate_student_notification_statistics(student_id)
-
         # Save Changes
-
         db.session.commit()
-
         message = ('Notification is already marked as read.' if already_read else 'Notification marked as read successfully.')
-
         return jsonify({'message': message, 'notification': notification_data, 'statistics': statistics}), 200
-
     except Exception:
-
         db.session.rollback()
-
         app.logger.exception('Unable to mark notification as read.')
-
         return jsonify({'message': 'Unable to update notification.'}), 500
 
-
 # MARK ALL STUDENT NOTIFICATIONS AS READ
-
 @app.route('/api/student/notifications/read-all', methods=['PATCH'])
 @student_required
 def mark_all_student_notifications_as_read():
-
     student_id = int(get_jwt_identity())
-
     try:
-
-        # Update Only Unread Notifications
-        # Belonging to the Current Student
-
+       # Update Only Unread Notifications
+       # Belonging to the Current Student
         updated_count = GradeXAlert.query.filter(GradeXAlert.user_id == student_id,GradeXAlert.is_read.is_(False)).update({GradeXAlert.is_read: True},synchronize_session=False)
-
         statistics = calculate_student_notification_statistics(student_id)
-
         # Save Changes
-
         db.session.commit()
-
         message = ('All notifications are already marked as read.' if updated_count == 0 else 'All notifications marked as read successfully.')
-
         return jsonify({'message': message, 'updated_count': updated_count, 'statistics': statistics}), 200
-
     except Exception:
-
         db.session.rollback()
-
         app.logger.exception('Unable to mark all notifications as read.')
-
         return jsonify({'message': 'Unable to update notifications.'}), 500
 
-
 # DELETE INDIVIDUAL STUDENT NOTIFICATION
-
-
 @app.route('/api/student/notifications/<int:notification_id>',methods=['DELETE'])
 @student_required
 def delete_student_notification(notification_id):
-
     student_id = int(get_jwt_identity())
-
     # Verify Notification Ownership
-
     notification = get_student_owned_notification(notification_id, student_id)
-
     if not notification:
-
         return jsonify({'message': 'Notification not found.'}), 404
-
     try:
-
         # Delete Notification
-
         db.session.delete(notification)
-
         db.session.flush()
-
         statistics = calculate_student_notification_statistics(student_id)
-
         # Save Changes
-
         db.session.commit()
-
         return jsonify({'message': 'Notification deleted successfully.', 'deleted_notification_id': notification_id, 'statistics': statistics}), 200
-
     except Exception:
-
         db.session.rollback()
-
         app.logger.exception('Unable to delete notification.')
-
         return jsonify({'message': 'Unable to delete notification.'}), 500
 
+# STUDENT PROFILE MANAGEMENT
+# Validate Student Profile Information
+def validate_student_profile(data):
+    if not isinstance(data, dict):
+        return None, 'Invalid profile information.'
+    # Allow Only Editable Fields
+    allowed_fields = {'name', 'phone', 'address', 'past_experience'}
+    if set(data.keys()) - allowed_fields:
+        return None, 'Protected account fields cannot be modified.'
+    # Retrieve Profile Information
+    name = data.get('name', '')
+    phone = data.get('phone', '')
+    address = data.get('address', '')
+    past_experience = data.get('past_experience', '')
+    # Validate Data Types
+    if not all(isinstance(value, str) for value in [name, phone, address, past_experience]):
+        return None, 'Profile fields must contain text.'
+    # Remove Unnecessary Spaces
+    name = name.strip()
+    phone = phone.strip()
+    address = address.strip()
+    past_experience = past_experience.strip()
+    # Validate Name
+    if not name:
+        return None, 'Name is required.'
+    if len(name) > 50:
+        return None, 'Name cannot exceed 50 characters.'
+    # Validate Phone Number
+    if (len(phone) != 10 or not phone.isascii() or not phone.isdigit()):
+        return None, 'Phone number must contain exactly 10 digits.'
+    # Validate Address
+    if not address:
+        return None, 'Address is required.'
+    if len(address) > 250:
+        return None, 'Address cannot exceed 250 characters.'
+    # Validate Past Experience
+    if len(past_experience) > 2000:
+        return None, 'Past experience cannot exceed 2000 characters.'
+    # Return Validated Profile Information
+    return {'name': name, 'phone': phone, 'address': address, 'past_experience': past_experience}, None
+
+# GET STUDENT PROFILE
+@app.route('/api/student/profile', methods=['GET'])
+@student_required
+def get_student_profile():
+    student_id = int(get_jwt_identity())
+    # Retrieve Student Account
+    student = db.session.get(GradeXUser, student_id)
+    # Retrieve Student Profile
+    profile = GradeXUserProfile.query.filter_by(user_id=student_id).first()
+    # Reuse Existing Student Profile Serializer
+    return jsonify(student_profile_to_dict(student, profile)), 200
+
+# UPDATE STUDENT PROFILE
+@app.route('/api/student/profile', methods=['PUT'])
+@student_required
+def update_student_profile():
+    student_id = int(get_jwt_identity())
+    # Retrieve Request Data
+    data = request.get_json(silent=True)
+    # Validate Profile Information
+    validated_data, error = validate_student_profile(data)
+    if error:
+        return jsonify({'message': error}), 400
+    try:
+        # Retrieve Student Account
+        student = db.session.get(GradeXUser, student_id)
+        # Retrieve Student Profile
+        profile = GradeXUserProfile.query.filter_by(user_id=student_id).first()
+        # Create Profile If Missing
+        if not profile:
+            profile = GradeXUserProfile(user_id=student_id, phone=validated_data['phone'], address=validated_data['address'], past_experience=validated_data['past_experience'])
+            db.session.add(profile)
+        else:
+            # Update Existing Profile
+            profile.phone = validated_data['phone']
+            profile.address = validated_data['address']
+            profile.past_experience = (validated_data['past_experience'])
+        # Update Student Name
+        student.name = validated_data['name']
+        # Flush Database Changes
+        db.session.flush()
+       # Prepare Updated Profile Information
+        profile_data = student_profile_to_dict(student, profile)
+        # Save Changes
+        db.session.commit()
+        return jsonify({'message': 'Profile updated successfully.', 'profile': profile_data}), 200
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Unable to update student profile.')
+        return jsonify({'message': 'Unable to update profile.'}), 500
+
+# CHANGE STUDENT PASSWORD
+@app.route('/api/student/profile/password',methods=['PUT'])
+@student_required
+def change_student_password():
+    student_id = int(get_jwt_identity())
+    # Retrieve Request Data
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'message': 'Invalid password information.'}), 400
+    # Allow Only Password Fields
+    allowed_fields = {'current_password', 'new_password', 'confirm_password'}
+    if set(data.keys()) - allowed_fields:
+        return jsonify({'message': 'Invalid password fields.'}), 400
+    # Retrieve Password Information
+    current_password = data.get('current_password','')
+    new_password = data.get('new_password','')
+    confirm_password = data.get('confirm_password','')
+    # Validate Data Types
+    if not all(isinstance(password, str) for password in [current_password, new_password, confirm_password]):
+        return jsonify({'message': 'Passwords must contain text.'}), 400
+   # Validate Required Fields
+    if (not current_password.strip() or not new_password.strip() or not confirm_password.strip()):
+        return jsonify({'message': 'All password fields are required.'}), 400
+    # Validate Password Length
+    if any(len(password) > 128 for password in [current_password, new_password, confirm_password]):
+        return jsonify({'message': 'Password cannot exceed 128 characters.'}), 400
+    # Validate Password Confirmation
+    if new_password != confirm_password:
+        return jsonify({'message': 'New password and confirmation do not match.'}), 400
+    # Retrieve Student Account
+    student = db.session.get(GradeXUser, student_id)
+    # Verify Current Password
+    if not check_password_hash(student.password, current_password):
+        return jsonify({'message': 'Current password is incorrect.'}), 400
+    # Prevent Reusing Current Password
+    if check_password_hash(student.password,new_password):
+        return jsonify({'message': 'New password must differ from current password.'}), 400
+    try:
+        # Generate Secure Password Hash
+        student.password = generate_password_hash(new_password)
+        # Save Updated Password
+        db.session.commit()
+        return jsonify({'message': ('Password changed successfully. ' 'Please log in again.')}), 200
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Unable to change student password.')
+        return jsonify({'message': 'Unable to change password.'}), 500
 
 # Database and Admin Initialization
 if __name__ == '__main__':
