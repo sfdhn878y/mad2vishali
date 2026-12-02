@@ -1075,19 +1075,19 @@ export default {
 
             }
 
-            const examStart =
-                this.form.exam_start_date + 'T00:00'
+           // Booking must close on or before the examination start date
+const bookingEndDate =
+    this.form.booking_end_time.split('T')[0]
 
-            if (this.form.booking_end_time > examStart) {
+if (bookingEndDate > this.form.exam_start_date) {
 
-                return 'Booking must close before the examination begins.'
+    return 'Booking must close on or before the examination start date.'
 
-            }
+}
 
-            return ''
+return ''
 
-        },
-
+},
 
         // Add or Update Examination
 

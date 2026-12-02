@@ -661,9 +661,10 @@ def validate_examination(data):
     if slot_create_end_date > booking_start_time:
         return None, 'Booking must begin after slot creation ends'
     # Booking must finish before examination begins
-    exam_start_datetime = datetime.combine(exam_start_date,datetime.min.time())
-    if booking_end_time > exam_start_datetime:
-        return None, 'Booking must close before the examination begins'
+    
+    # Booking must close on or before the examination start date
+    if booking_end_time.date() > exam_start_date:
+        return None, 'Booking must close on or before the examination start date'
     return {
         'exam_name': exam_name,
         'exam_description': exam_description,
@@ -1517,6 +1518,9 @@ def validate_slot(data, exam):
     # Convert date and time into datetime objects
     start_datetime = datetime.combine(slot_date,slot_time)
     end_datetime = datetime.combine(slot_date,end_time)
+    # Ensure examination slot starts after the booking period
+    if start_datetime < exam.booking_end_time:
+        return None, 'Slot must start after the student booking period ends'
     # Calculate slot duration
     slot_duration = (end_datetime - start_datetime).total_seconds() / 60
     if slot_duration != exam.duration:
@@ -1976,7 +1980,7 @@ def validate_evaluation(data, exam):
     return {'marks': validated_marks,'total_marks': total_marks,'remarks': remarks}, None
 
 # Get Examiner Evaluation List
-app.get('/api/examiner/evaluations')
+@app.get('/api/examiner/evaluations')
 @examiner_required
 def get_examiner_evaluations():
     examiner_id = int(get_jwt_identity())
@@ -4290,6 +4294,1470 @@ def delete_admin_slot(slot_id):
         db.session.rollback()
         app.logger.exception('Unable to delete slot.')
         return jsonify({'message': 'Unable to delete slot.'}), 500
+
+
+# ==========================================================
+# ADMIN BOOKING MANAGEMENT
+# ==========================================================
+
+
+# ==========================================================
+# Check Administrative Booking Modification Permission
+# ==========================================================
+
+def check_admin_booking_permission(booking):
+
+    if booking.status != 'Booked':
+
+        return False, 'Only active bookings can be modified.'
+
+    slot = db.session.get(GradeXSlot, booking.slot_id)
+
+    if not slot:
+
+        return False, 'Examination slot not found.'
+
+    exam = db.session.get(GradeXExam, slot.exam_id)
+
+    if not exam:
+
+        return False, 'Examination not found.'
+
+    if exam.results_published or exam.status == 'Completed':
+
+        return False, 'Completed examinations cannot be modified.'
+
+    evaluation = GradeXEvaluation.query.filter_by(
+        booking_id=booking.id
+    ).first()
+
+    if evaluation:
+
+        return False, 'Evaluated bookings cannot be modified.'
+
+    existing_mark = GradeXMark.query.filter_by(
+        booking_id=booking.id
+    ).first()
+
+    if existing_mark:
+
+        return False, 'Booking contains evaluation marks.'
+
+    slot_start = datetime.combine(
+        slot.slot_date,
+        slot.slot_time
+    )
+
+    if slot_start <= student_current_ist():
+
+        return False, 'The examination slot has already started.'
+
+    return True, 'Booking can be modified.'
+
+
+# ==========================================================
+# Convert Admin Booking into Dictionary
+# ==========================================================
+
+def admin_booking_to_dict(booking):
+
+    booking_data = student_booking_to_dict(booking)
+
+    student = db.session.get(
+        GradeXUser,
+        booking.user_id
+    )
+
+    profile = GradeXUserProfile.query.filter_by(
+        user_id=booking.user_id
+    ).first()
+
+    slot = db.session.get(
+        GradeXSlot,
+        booking.slot_id
+    )
+
+    evaluation = GradeXEvaluation.query.filter_by(
+        booking_id=booking.id
+    ).first()
+
+    allowed, message = check_admin_booking_permission(
+        booking
+    )
+
+    booking_data.update({
+
+        'student_name': student.name if student else '',
+
+        'student_email': student.email if student else '',
+
+        'student_phone': profile.phone if profile else '',
+
+        'student_is_blocked': (
+            student.is_blocked if student else False
+        ),
+
+        'slot_examiner_id': (
+            slot.examiner_id if slot else None
+        ),
+
+        'assigned_examiner_id': (
+            booking.assigned_examiner_id
+        ),
+
+        'slot_capacity': slot.capacity if slot else 0,
+
+        'slot_status': slot.status if slot else '',
+
+        'evaluation_id': (
+            evaluation.id if evaluation else None
+        ),
+
+        'total_marks': (
+            evaluation.total_marks
+            if evaluation and evaluation.status == 'Submitted'
+            else None
+        ),
+
+        'remarks': (
+            evaluation.remarks
+            if evaluation and evaluation.status == 'Submitted'
+            else ''
+        ),
+
+        'can_reschedule': allowed,
+
+        'can_reassign': allowed,
+
+        'can_cancel': allowed,
+
+        'modification_message': message,
+
+        'cancellation_message': message
+
+    })
+
+    return booking_data
+
+
+# ==========================================================
+# GET ALL STUDENT BOOKINGS
+# ==========================================================
+
+@app.route('/api/admin/bookings', methods=['GET'])
+@admin_required
+def get_admin_bookings():
+
+    search = request.args.get('search', '').strip()
+
+    exam_id = request.args.get('exam_id', '').strip()
+
+    examiner_id = request.args.get('examiner_id', '').strip()
+
+    booking_status = request.args.get(
+        'booking_status', ''
+    ).strip()
+
+    schedule_status = request.args.get(
+        'schedule_status', ''
+    ).strip()
+
+    query = GradeXBooking.query.join(
+
+        GradeXSlot,
+
+        GradeXBooking.slot_id == GradeXSlot.id
+
+    ).join(
+
+        GradeXExam,
+
+        GradeXSlot.exam_id == GradeXExam.id
+
+    ).join(
+
+        GradeXCourse,
+
+        GradeXExam.course_id == GradeXCourse.id
+
+    ).join(
+
+        GradeXUser,
+
+        GradeXBooking.user_id == GradeXUser.id
+
+    )
+
+    # Filter by Examination
+
+    if exam_id:
+
+        if (
+            not exam_id.isascii()
+            or not exam_id.isdigit()
+            or len(exam_id) > 18
+            or int(exam_id) <= 0
+        ):
+
+            return jsonify({
+                'message': 'Invalid examination ID.'
+            }), 400
+
+        query = query.filter(
+            GradeXExam.id == int(exam_id)
+        )
+
+    # Filter by Effective Examiner
+
+    if examiner_id:
+
+        if (
+            not examiner_id.isascii()
+            or not examiner_id.isdigit()
+            or len(examiner_id) > 18
+            or int(examiner_id) <= 0
+        ):
+
+            return jsonify({
+                'message': 'Invalid examiner ID.'
+            }), 400
+
+        selected_examiner_id = int(examiner_id)
+
+        query = query.filter(
+
+            db.or_(
+
+                GradeXBooking.assigned_examiner_id
+                == selected_examiner_id,
+
+                db.and_(
+
+                    GradeXBooking.assigned_examiner_id.is_(None),
+
+                    GradeXSlot.examiner_id
+                    == selected_examiner_id
+
+                )
+
+            )
+
+        )
+
+    # Filter by Booking Status
+
+    allowed_booking_statuses = [
+        'Booked',
+        'Completed',
+        'Cancelled'
+    ]
+
+    if booking_status:
+
+        if booking_status not in allowed_booking_statuses:
+
+            return jsonify({
+                'message': 'Invalid booking status.'
+            }), 400
+
+        query = query.filter(
+            GradeXBooking.status == booking_status
+        )
+
+    # Validate Schedule Status
+
+    allowed_schedule_statuses = [
+
+        'Upcoming',
+
+        'Ongoing',
+
+        'Awaiting Completion',
+
+        'Completed',
+
+        'Cancelled',
+
+        'Unavailable'
+
+    ]
+
+    if (
+        schedule_status
+        and schedule_status not in allowed_schedule_statuses
+    ):
+
+        return jsonify({
+            'message': 'Invalid schedule status.'
+        }), 400
+
+    bookings = query.order_by(
+
+        GradeXSlot.slot_date.desc(),
+
+        GradeXSlot.slot_time.desc(),
+
+        GradeXBooking.id.desc()
+
+    ).all()
+
+    booking_data = [
+
+        admin_booking_to_dict(booking)
+
+        for booking in bookings
+
+    ]
+
+    # Search Across Booking Information
+
+    if search:
+
+        search_value = search.casefold()
+
+        booking_data = [
+
+            booking
+
+            for booking in booking_data
+
+            if any(
+
+                search_value in str(value).casefold()
+
+                for value in [
+
+                    booking['id'],
+
+                    booking['student_name'],
+
+                    booking['student_email'],
+
+                    booking['exam_name'],
+
+                    booking['course_name'],
+
+                    booking['course_code'],
+
+                    booking['examiner_name']
+
+                ]
+
+            )
+
+        ]
+
+    if schedule_status:
+
+        booking_data = [
+
+            booking
+
+            for booking in booking_data
+
+            if booking['schedule_status'] == schedule_status
+
+        ]
+
+    return jsonify({
+
+        'matching_bookings': len(booking_data),
+
+        'bookings': booking_data
+
+    }), 200
+
+
+# ==========================================================
+# GET ADMIN BOOKING STATISTICS
+# ==========================================================
+
+@app.route(
+    '/api/admin/bookings/statistics',
+    methods=['GET']
+)
+@admin_required
+def get_admin_booking_statistics():
+
+    bookings = GradeXBooking.query.all()
+
+    booking_data = [
+
+        admin_booking_to_dict(booking)
+
+        for booking in bookings
+
+    ]
+
+    return jsonify({
+
+        'total_bookings': len(booking_data),
+
+        'active_bookings': sum(
+
+            booking['booking_status'] == 'Booked'
+
+            for booking in booking_data
+
+        ),
+
+        'upcoming_bookings': sum(
+
+            booking['schedule_status'] == 'Upcoming'
+
+            for booking in booking_data
+
+        ),
+
+        'ongoing_bookings': sum(
+
+            booking['schedule_status'] == 'Ongoing'
+
+            for booking in booking_data
+
+        ),
+
+        'awaiting_completion': sum(
+
+            booking['schedule_status'] == 'Awaiting Completion'
+
+            for booking in booking_data
+
+        ),
+
+        'completed_bookings': sum(
+
+            booking['booking_status'] == 'Completed'
+
+            for booking in booking_data
+
+        ),
+
+        'cancelled_bookings': sum(
+
+            booking['booking_status'] == 'Cancelled'
+
+            for booking in booking_data
+
+        ),
+
+        'pending_evaluations': sum(
+
+            booking['booking_status'] == 'Completed'
+
+            and booking['total_marks'] is None
+
+            for booking in booking_data
+
+        ),
+
+        'evaluated_bookings': sum(
+
+            booking['booking_status'] == 'Completed'
+
+            and booking['total_marks'] is not None
+
+            for booking in booking_data
+
+        ),
+
+        'published_results': sum(
+
+            booking['booking_status'] == 'Completed'
+
+            and booking['total_marks'] is not None
+
+            and booking['results_published']
+
+            for booking in booking_data
+
+        )
+
+    }), 200
+
+
+# ==========================================================
+# GET BOOKING FILTER OPTIONS
+# ==========================================================
+
+@app.route(
+    '/api/admin/bookings/filters',
+    methods=['GET']
+)
+@admin_required
+def get_admin_booking_filters():
+
+    examinations = GradeXExam.query.order_by(
+        GradeXExam.exam_name.asc()
+    ).all()
+
+    examiners = GradeXUser.query.filter_by(
+        role='examiner'
+    ).order_by(
+        GradeXUser.name.asc()
+    ).all()
+
+    return jsonify({
+
+        'examinations': [
+
+            {
+                'id': exam.id,
+                'exam_name': exam.exam_name
+            }
+
+            for exam in examinations
+
+        ],
+
+        'examiners': [
+
+            {
+                'id': examiner.id,
+                'name': examiner.name
+            }
+
+            for examiner in examiners
+
+        ],
+
+        'booking_statuses': [
+
+            'Booked',
+
+            'Completed',
+
+            'Cancelled'
+
+        ],
+
+        'schedule_statuses': [
+
+            'Upcoming',
+
+            'Ongoing',
+
+            'Awaiting Completion',
+
+            'Completed',
+
+            'Cancelled',
+
+            'Unavailable'
+
+        ]
+
+    }), 200
+
+
+# ==========================================================
+# GET INDIVIDUAL BOOKING DETAILS
+# ==========================================================
+
+@app.route(
+    '/api/admin/bookings/<int:booking_id>',
+    methods=['GET']
+)
+@admin_required
+def get_admin_booking_details(booking_id):
+
+    booking = db.session.get(
+        GradeXBooking,
+        booking_id
+    )
+
+    if not booking:
+
+        return jsonify({
+            'message': 'Booking not found.'
+        }), 404
+
+    return jsonify(
+        admin_booking_to_dict(booking)
+    ), 200
+
+
+# ==========================================================
+# Check Examiner Availability
+# ==========================================================
+
+def check_admin_examiner_availability(
+    examiner_id,
+    slot,
+    exclude_booking_id=None
+):
+
+    examiner = db.session.get(
+        GradeXUser,
+        examiner_id
+    )
+
+    if (
+        not examiner
+        or examiner.role != 'examiner'
+        or examiner.is_blocked
+    ):
+
+        return False, 'Examiner is unavailable.'
+
+    # Check Examiner's Other Scheduled Slots
+
+    overlapping_slot = GradeXSlot.query.filter(
+
+        GradeXSlot.examiner_id == examiner_id,
+
+        GradeXSlot.id != slot.id,
+
+        GradeXSlot.slot_date == slot.slot_date,
+
+        GradeXSlot.slot_time < slot.end_time,
+
+        GradeXSlot.end_time > slot.slot_time
+
+    ).first()
+
+    if overlapping_slot:
+
+        return False, 'Examiner has another overlapping slot.'
+
+    # Check Individually Assigned Bookings
+
+    query = GradeXBooking.query.join(
+
+        GradeXSlot,
+
+        GradeXBooking.slot_id == GradeXSlot.id
+
+    ).filter(
+
+        GradeXBooking.status.in_(
+            ['Booked', 'Completed']
+        ),
+
+        GradeXSlot.id != slot.id,
+
+        GradeXSlot.slot_date == slot.slot_date,
+
+        GradeXSlot.slot_time < slot.end_time,
+
+        GradeXSlot.end_time > slot.slot_time,
+
+        db.or_(
+
+            GradeXBooking.assigned_examiner_id
+            == examiner_id,
+
+            db.and_(
+
+                GradeXBooking.assigned_examiner_id.is_(None),
+
+                GradeXSlot.examiner_id == examiner_id
+
+            )
+
+        )
+
+    )
+
+    if exclude_booking_id is not None:
+
+        query = query.filter(
+            GradeXBooking.id != exclude_booking_id
+        )
+
+    if query.first():
+
+        return False, 'Examiner has an overlapping booking.'
+
+    return True, 'Examiner is available.'
+
+
+# ==========================================================
+# Check Rescheduling Eligibility
+# ==========================================================
+
+def check_admin_reschedule_permission(
+    booking,
+    target_slot
+):
+
+    allowed, message = check_admin_booking_permission(
+        booking
+    )
+
+    if not allowed:
+
+        return False, message
+
+    old_slot = db.session.get(
+        GradeXSlot,
+        booking.slot_id
+    )
+
+    if target_slot.id == old_slot.id:
+
+        return False, 'Select a different slot.'
+
+    if target_slot.exam_id != old_slot.exam_id:
+
+        return False, 'Select a slot from the same examination.'
+
+    exam = db.session.get(
+        GradeXExam,
+        old_slot.exam_id
+    )
+
+    if exam.status != 'Active':
+
+        return False, 'Examination is not active.'
+
+    course = db.session.get(
+        GradeXCourse,
+        exam.course_id
+    )
+
+    if not course or course.status != 'Active':
+
+        return False, 'Course is inactive.'
+
+    student = db.session.get(
+        GradeXUser,
+        booking.user_id
+    )
+
+    if not student or student.is_blocked:
+
+        return False, 'Student account is unavailable.'
+
+    if target_slot.status != 'Available':
+
+        return False, 'Selected slot is not available.'
+
+    if not (
+        exam.exam_start_date
+        <= target_slot.slot_date
+        <= exam.exam_end_date
+    ):
+
+        return False, 'Slot is outside the examination period.'
+
+    target_start = datetime.combine(
+
+        target_slot.slot_date,
+
+        target_slot.slot_time
+
+    )
+
+    if target_start <= student_current_ist():
+
+        return False, 'Selected slot has already started.'
+
+    if get_slot_available_seats(target_slot) <= 0:
+
+        return False, 'Selected slot is full.'
+
+    # Prevent Multiple Active Bookings for the Same Exam
+
+    duplicate_booking = GradeXBooking.query.join(
+
+        GradeXSlot,
+
+        GradeXBooking.slot_id == GradeXSlot.id
+
+    ).filter(
+
+        GradeXBooking.user_id == booking.user_id,
+
+        GradeXBooking.id != booking.id,
+
+        GradeXSlot.exam_id == target_slot.exam_id,
+
+        GradeXBooking.status.in_(
+            ['Booked', 'Completed']
+        )
+
+    ).first()
+
+    if duplicate_booking:
+
+        return False, 'Student already has another booking for this examination.'
+
+    # Protect Existing Booking History and Unique Constraint
+
+    existing_target_booking = GradeXBooking.query.filter_by(
+
+        user_id=booking.user_id,
+
+        slot_id=target_slot.id
+
+    ).first()
+
+    if existing_target_booking:
+
+        return False, 'Student already has a booking record for this slot.'
+
+    # Verify Target Examiner
+
+    return check_admin_examiner_availability(
+
+        target_slot.examiner_id,
+
+        target_slot,
+
+        booking.id
+
+    )
+
+
+# ==========================================================
+# GET AVAILABLE RESCHEDULING SLOTS
+# ==========================================================
+
+@app.route(
+    '/api/admin/bookings/<int:booking_id>/available-slots',
+    methods=['GET']
+)
+@admin_required
+def get_admin_rescheduling_slots(booking_id):
+
+    booking = db.session.get(
+        GradeXBooking,
+        booking_id
+    )
+
+    if not booking:
+
+        return jsonify({
+            'message': 'Booking not found.'
+        }), 404
+
+    allowed, message = check_admin_booking_permission(
+        booking
+    )
+
+    if not allowed:
+
+        return jsonify({
+            'message': message
+        }), 409
+
+    current_slot = db.session.get(
+        GradeXSlot,
+        booking.slot_id
+    )
+
+    slots = GradeXSlot.query.filter(
+
+        GradeXSlot.exam_id == current_slot.exam_id,
+
+        GradeXSlot.id != current_slot.id
+
+    ).order_by(
+
+        GradeXSlot.slot_date.asc(),
+
+        GradeXSlot.slot_time.asc()
+
+    ).all()
+
+    available_slots = []
+
+    for slot in slots:
+
+        eligible, reason = check_admin_reschedule_permission(
+            booking,
+            slot
+        )
+
+        if eligible:
+
+            available_slots.append(
+                admin_slot_to_dict(slot)
+            )
+
+    return jsonify({
+
+        'booking_id': booking.id,
+
+        'current_slot_id': current_slot.id,
+
+        'total_available_slots': len(available_slots),
+
+        'slots': available_slots
+
+    }), 200
+
+
+# ==========================================================
+# GET AVAILABLE REPLACEMENT EXAMINERS
+# ==========================================================
+
+@app.route(
+    '/api/admin/bookings/<int:booking_id>/available-examiners',
+    methods=['GET']
+)
+@admin_required
+def get_admin_replacement_examiners(booking_id):
+
+    booking = db.session.get(
+        GradeXBooking,
+        booking_id
+    )
+
+    if not booking:
+
+        return jsonify({
+            'message': 'Booking not found.'
+        }), 404
+
+    allowed, message = check_admin_booking_permission(
+        booking
+    )
+
+    if not allowed:
+
+        return jsonify({
+            'message': message
+        }), 409
+
+    slot = db.session.get(
+        GradeXSlot,
+        booking.slot_id
+    )
+
+    current_examiner_id = (
+
+        booking.assigned_examiner_id
+
+        if booking.assigned_examiner_id is not None
+
+        else slot.examiner_id
+
+    )
+
+    examiners = GradeXUser.query.filter(
+
+        GradeXUser.role == 'examiner',
+
+        GradeXUser.is_blocked == False,
+
+        GradeXUser.id != current_examiner_id
+
+    ).order_by(
+
+        GradeXUser.name.asc()
+
+    ).all()
+
+    available_examiners = []
+
+    for examiner in examiners:
+
+        available, reason = check_admin_examiner_availability(
+
+            examiner.id,
+
+            slot,
+
+            booking.id
+
+        )
+
+        if available:
+
+            profile = GradeXStaffProfile.query.filter_by(
+
+                user_id=examiner.id
+
+            ).first()
+
+            available_examiners.append({
+
+                'id': examiner.id,
+
+                'name': examiner.name,
+
+                'email': examiner.email,
+
+                'department': (
+                    profile.department if profile else ''
+                )
+
+            })
+
+    return jsonify({
+
+        'booking_id': booking.id,
+
+        'current_examiner_id': current_examiner_id,
+
+        'total_available_examiners': len(
+            available_examiners
+        ),
+
+        'examiners': available_examiners
+
+    }), 200
+
+
+# ==========================================================
+# RESCHEDULE STUDENT BOOKING
+# ==========================================================
+
+@app.route(
+    '/api/admin/bookings/<int:booking_id>/reschedule',
+    methods=['PATCH']
+)
+@admin_required
+def reschedule_admin_booking(booking_id):
+
+    data = request.get_json(silent=True)
+
+    if (
+        not isinstance(data, dict)
+        or set(data.keys()) != {'slot_id'}
+    ):
+
+        return jsonify({
+            'message': 'A target slot ID is required.'
+        }), 400
+
+    target_slot_id = data.get('slot_id')
+
+    if type(target_slot_id) is not int or target_slot_id <= 0:
+
+        return jsonify({
+            'message': 'Invalid target slot ID.'
+        }), 400
+
+    try:
+
+        begin_booking_transaction()
+
+        booking = db.session.get(
+            GradeXBooking,
+            booking_id
+        )
+
+        target_slot = db.session.get(
+            GradeXSlot,
+            target_slot_id
+        )
+
+        if not booking or not target_slot:
+
+            db.session.rollback()
+
+            return jsonify({
+                'message': 'Booking or target slot not found.'
+            }), 404
+
+        allowed, message = check_admin_reschedule_permission(
+
+            booking,
+
+            target_slot
+
+        )
+
+        if not allowed:
+
+            db.session.rollback()
+
+            return jsonify({
+                'message': message
+            }), 409
+
+        old_slot = db.session.get(
+            GradeXSlot,
+            booking.slot_id
+        )
+
+        exam = db.session.get(
+            GradeXExam,
+            old_slot.exam_id
+        )
+
+        old_date = old_slot.slot_date.isoformat()
+
+        old_time = old_slot.slot_time.strftime('%H:%M')
+
+        # Move Booking to New Slot
+
+        booking.slot_id = target_slot.id
+
+        booking.assigned_examiner_id = (
+            target_slot.examiner_id
+        )
+
+        db.session.flush()
+
+        # Update Both Slot Capacities
+
+        update_slot_capacity_status(old_slot)
+
+        update_slot_capacity_status(target_slot)
+
+        # Notify Student
+
+        create_student_booking_alert(
+
+            booking.user_id,
+
+            f'Your booking for {exam.exam_name} has been '
+
+            f'rescheduled by the administrator from '
+
+            f'{old_date} at {old_time} to '
+
+            f'{target_slot.slot_date.isoformat()} at '
+
+            f'{target_slot.slot_time.strftime("%H:%M")} IST. '
+
+            f'Please check your updated booking details.'
+
+        )
+
+        db.session.flush()
+
+        booking_data = admin_booking_to_dict(booking)
+
+        db.session.commit()
+
+        return jsonify({
+
+            'message': 'Booking rescheduled successfully.',
+
+            'booking': booking_data
+
+        }), 200
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Conflicting booking record exists.'
+        }), 409
+
+    except OperationalError:
+
+        db.session.rollback()
+
+        app.logger.exception(
+            'Database error while rescheduling booking.'
+        )
+
+        return jsonify({
+            'message': 'Database temporarily unavailable. Please try again.'
+        }), 503
+
+    except Exception:
+
+        db.session.rollback()
+
+        app.logger.exception(
+            'Unable to reschedule booking.'
+        )
+
+        return jsonify({
+            'message': 'Unable to reschedule booking.'
+        }), 500
+
+
+# ==========================================================
+# REASSIGN EXAMINER
+# ==========================================================
+
+@app.route(
+    '/api/admin/bookings/<int:booking_id>/reassign',
+    methods=['PATCH']
+)
+@admin_required
+def reassign_admin_booking_examiner(booking_id):
+
+    data = request.get_json(silent=True)
+
+    if (
+        not isinstance(data, dict)
+        or set(data.keys()) != {'examiner_id'}
+    ):
+
+        return jsonify({
+            'message': 'An examiner ID is required.'
+        }), 400
+
+    examiner_id = data.get('examiner_id')
+
+    if type(examiner_id) is not int or examiner_id <= 0:
+
+        return jsonify({
+            'message': 'Invalid examiner ID.'
+        }), 400
+
+    try:
+
+        begin_booking_transaction()
+
+        booking = db.session.get(
+            GradeXBooking,
+            booking_id
+        )
+
+        if not booking:
+
+            db.session.rollback()
+
+            return jsonify({
+                'message': 'Booking not found.'
+            }), 404
+
+        allowed, message = check_admin_booking_permission(
+            booking
+        )
+
+        if not allowed:
+
+            db.session.rollback()
+
+            return jsonify({
+                'message': message
+            }), 409
+
+        slot = db.session.get(
+            GradeXSlot,
+            booking.slot_id
+        )
+
+        current_examiner_id = (
+
+            booking.assigned_examiner_id
+
+            if booking.assigned_examiner_id is not None
+
+            else slot.examiner_id
+
+        )
+
+        if examiner_id == current_examiner_id:
+
+            db.session.rollback()
+
+            return jsonify({
+                'message': 'Select a different examiner.'
+            }), 409
+
+        available, message = check_admin_examiner_availability(
+
+            examiner_id,
+
+            slot,
+
+            booking.id
+
+        )
+
+        if not available:
+
+            db.session.rollback()
+
+            return jsonify({
+                'message': message
+            }), 409
+
+        examiner = db.session.get(
+            GradeXUser,
+            examiner_id
+        )
+
+        exam = db.session.get(
+            GradeXExam,
+            slot.exam_id
+        )
+
+        booking.assigned_examiner_id = examiner.id
+
+        create_student_booking_alert(
+
+            booking.user_id,
+
+            f'The examiner for your {exam.exam_name} '
+
+            f'booking has been changed to {examiner.name} '
+
+            f'by the administrator. Your examination '
+
+            f'date and time remain unchanged.'
+
+        )
+
+        db.session.flush()
+
+        booking_data = admin_booking_to_dict(booking)
+
+        db.session.commit()
+
+        return jsonify({
+
+            'message': 'Examiner reassigned successfully.',
+
+            'booking': booking_data
+
+        }), 200
+
+    except OperationalError:
+
+        db.session.rollback()
+
+        app.logger.exception(
+            'Database error while reassigning examiner.'
+        )
+
+        return jsonify({
+            'message': 'Database temporarily unavailable. Please try again.'
+        }), 503
+
+    except Exception:
+
+        db.session.rollback()
+
+        app.logger.exception(
+            'Unable to reassign examiner.'
+        )
+
+        return jsonify({
+            'message': 'Unable to reassign examiner.'
+        }), 500
+
+
+# ==========================================================
+# CANCEL STUDENT BOOKING
+# ==========================================================
+
+@app.route(
+    '/api/admin/bookings/<int:booking_id>/cancel',
+    methods=['PATCH']
+)
+@admin_required
+def cancel_admin_booking(booking_id):
+
+    data = request.get_json(silent=True)
+
+    if (
+        not isinstance(data, dict)
+        or set(data.keys()) != {'reason'}
+    ):
+
+        return jsonify({
+            'message': 'Cancellation reason is required.'
+        }), 400
+
+    reason = data.get('reason')
+
+    if not isinstance(reason, str):
+
+        return jsonify({
+            'message': 'Invalid cancellation reason.'
+        }), 400
+
+    reason = reason.strip()
+
+    if not reason or len(reason) > 500:
+
+        return jsonify({
+            'message': 'Cancellation reason must contain 1 to 500 characters.'
+        }), 400
+
+    try:
+
+        begin_booking_transaction()
+
+        booking = db.session.get(
+            GradeXBooking,
+            booking_id
+        )
+
+        if not booking:
+
+            db.session.rollback()
+
+            return jsonify({
+                'message': 'Booking not found.'
+            }), 404
+
+        allowed, message = check_admin_booking_permission(
+            booking
+        )
+
+        if not allowed:
+
+            db.session.rollback()
+
+            return jsonify({
+                'message': message
+            }), 409
+
+        slot = db.session.get(
+            GradeXSlot,
+            booking.slot_id
+        )
+
+        exam = db.session.get(
+            GradeXExam,
+            slot.exam_id
+        )
+
+        booking.status = 'Cancelled'
+
+        db.session.flush()
+
+        update_slot_capacity_status(slot)
+
+        create_student_booking_alert(
+
+            booking.user_id,
+
+            f'Your booking for {exam.exam_name} on '
+
+            f'{slot.slot_date.isoformat()} at '
+
+            f'{slot.slot_time.strftime("%H:%M")} IST '
+
+            f'has been cancelled by the administrator. '
+
+            f'Reason: {reason}'
+
+        )
+
+        db.session.flush()
+
+        booking_data = admin_booking_to_dict(booking)
+
+        db.session.commit()
+
+        return jsonify({
+
+            'message': 'Booking cancelled successfully.',
+
+            'booking': booking_data}), 200
+
+    except OperationalError:
+
+        db.session.rollback()
+
+        app.logger.exception('Database error while cancelling booking.')
+
+        return jsonify({'message': 'Database temporarily unavailable. Please try again.'}), 503
+
+    except Exception:
+
+        db.session.rollback()
+
+        app.logger.exception('Unable to cancel booking.')
+
+        return jsonify({'message': 'Unable to cancel booking.'}), 500
+
 
 # Database and Admin Initialization
 if __name__ == '__main__':
