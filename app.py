@@ -5759,6 +5759,2794 @@ def cancel_admin_booking(booking_id):
         return jsonify({'message': 'Unable to cancel booking.'}), 500
 
 
+# ==========================================================
+# ADMIN RESULTS PUBLICATION
+# ==========================================================
+
+
+# ==========================================================
+# Retrieve Examination Bookings
+# ==========================================================
+
+def get_admin_result_bookings(exam_id):
+
+    return GradeXBooking.query.join(
+
+        GradeXSlot,
+
+        GradeXBooking.slot_id == GradeXSlot.id
+
+    ).filter(
+
+        GradeXSlot.exam_id == exam_id
+
+    ).order_by(
+
+        GradeXSlot.slot_date.asc(),
+
+        GradeXSlot.slot_time.asc(),
+
+        GradeXBooking.id.asc()
+
+    ).all()
+
+
+# ==========================================================
+# Retrieve Valid Submitted Evaluation
+# ==========================================================
+
+def get_valid_result_evaluation(booking):
+
+    evaluation = GradeXEvaluation.query.filter_by(
+
+        booking_id=booking.id,
+
+        student_id=booking.user_id,
+
+        status='Submitted'
+
+    ).first()
+
+    return evaluation
+
+
+# ==========================================================
+# Validate Individual Evaluation Marks
+# ==========================================================
+
+def check_result_evaluation_marks(
+    booking,
+    exam,
+    evaluation
+):
+
+    if not evaluation:
+
+        return False
+
+    questions = GradeXQuestion.query.filter_by(
+
+        exam_id=exam.id
+
+    ).all()
+
+    if not questions:
+
+        return False
+
+    question_limits = {
+
+        question.id: question.marks
+
+        for question in questions
+
+    }
+
+    marks = GradeXMark.query.filter_by(
+
+        booking_id=booking.id
+
+    ).all()
+
+    if len(marks) != len(questions):
+
+        return False
+
+    awarded_question_ids = set()
+
+    total_marks = 0
+
+    for mark in marks:
+
+        if mark.question_id not in question_limits:
+
+            return False
+
+        if mark.question_id in awarded_question_ids:
+
+            return False
+
+        if not (
+
+            0 <= mark.marks
+            <= question_limits[mark.question_id]
+
+        ):
+
+            return False
+
+        awarded_question_ids.add(mark.question_id)
+
+        total_marks += mark.marks
+
+    if awarded_question_ids != set(question_limits.keys()):
+
+        return False
+
+    if total_marks != evaluation.total_marks:
+
+        return False
+
+    if not 0 <= total_marks <= exam.max_marks:
+
+        return False
+
+    return True
+
+
+# ==========================================================
+# Calculate Examination Evaluation Progress
+# ==========================================================
+
+def get_admin_result_progress(exam):
+
+    bookings = get_admin_result_bookings(exam.id)
+
+    active_bookings = 0
+
+    completed_bookings = 0
+
+    cancelled_bookings = 0
+
+    evaluated_bookings = 0
+
+    pending_evaluations = 0
+
+    invalid_evaluations = 0
+
+    unknown_status_bookings = 0
+
+    percentages = []
+
+    for booking in bookings:
+
+        if booking.status == 'Booked':
+
+            active_bookings += 1
+
+        elif booking.status == 'Cancelled':
+
+            cancelled_bookings += 1
+
+        elif booking.status == 'Completed':
+
+            completed_bookings += 1
+
+            evaluation = get_valid_result_evaluation(
+
+                booking
+
+            )
+
+            if not evaluation:
+
+                pending_evaluations += 1
+
+                continue
+
+            if not check_result_evaluation_marks(
+
+                booking,
+
+                exam,
+
+                evaluation
+
+            ):
+
+                invalid_evaluations += 1
+
+                continue
+
+            evaluated_bookings += 1
+
+            if exam.max_marks > 0:
+
+                percentages.append(
+
+                    evaluation.total_marks
+                    / exam.max_marks * 100
+
+                )
+
+        else:
+
+            unknown_status_bookings += 1
+
+    evaluation_progress = (
+
+        round(
+
+            evaluated_bookings
+            / completed_bookings * 100,
+
+            2
+
+        )
+
+        if completed_bookings else 0
+
+    )
+
+    return {
+
+        'total_bookings': len(bookings),
+
+        'active_bookings': active_bookings,
+
+        'completed_bookings': completed_bookings,
+
+        'cancelled_bookings': cancelled_bookings,
+
+        'evaluated_bookings': evaluated_bookings,
+
+        'pending_evaluations': pending_evaluations,
+
+        'invalid_evaluations': invalid_evaluations,
+
+        'unknown_status_bookings': unknown_status_bookings,
+
+        'evaluation_progress': evaluation_progress,
+
+        'average_percentage': (
+
+            round(
+
+                sum(percentages) / len(percentages),
+
+                2
+
+            )
+
+            if percentages else None
+
+        ),
+
+        'highest_percentage': (
+
+            round(max(percentages), 2)
+
+            if percentages else None
+
+        ),
+
+        'lowest_percentage': (
+
+            round(min(percentages), 2)
+
+            if percentages else None
+
+        )
+
+    }
+
+
+# ==========================================================
+# Check Result Publication Permission
+# ==========================================================
+
+def check_result_publication_permission(
+    exam,
+    progress=None
+):
+
+    if exam.results_published:
+
+        return False, 'Results have already been published.'
+
+    if exam.status not in ['Active', 'Completed']:
+
+        return False, 'Examination is not active or completed.'
+
+    if exam.slot_open:
+
+        return False, 'Close slot creation before publishing results.'
+
+    if exam.booking_open:
+
+        return False, 'Close student booking before publishing results.'
+
+    now = student_current_ist()
+
+    now = student_current_ist()
+
+# Prevent publication before the examination end date
+    if now.date() < exam.exam_end_date:
+        return False, 'The examination period has not ended.'
+
+# Ensure all scheduled examination slots have ended
+    slots = GradeXSlot.query.filter_by(exam_id=exam.id).all()
+
+    for slot in slots:
+        slot_end = datetime.combine(slot.slot_date, slot.end_time)
+
+    if now < slot_end:
+        return False, 'Some examination slots have not ended.'
+    if progress is None:
+
+        progress = get_admin_result_progress(exam)
+
+    if progress['active_bookings'] > 0:
+
+        return False, 'Some student bookings are awaiting completion.'
+
+    if progress['unknown_status_bookings'] > 0:
+
+        return False, 'Some bookings contain an invalid status.'
+
+    if progress['completed_bookings'] == 0:
+
+        return False, 'No completed student bookings are available.'
+
+    if progress['pending_evaluations'] > 0:
+
+        return False, 'Some completed bookings have not been evaluated.'
+
+    if progress['invalid_evaluations'] > 0:
+
+        return False, 'Some evaluations contain incomplete or inconsistent marks.'
+
+    if (
+
+        progress['evaluated_bookings']
+
+        != progress['completed_bookings']
+
+    ):
+
+        return False, 'All completed bookings must be evaluated.'
+
+    questions = GradeXQuestion.query.filter_by(
+
+        exam_id=exam.id
+
+    ).all()
+
+    total_rubric_marks = sum(
+
+        question.marks
+
+        for question in questions
+
+    )
+
+    total_weightage = sum(
+
+        question.weightage
+
+        for question in questions
+
+    )
+
+    if (
+
+        not questions
+
+        or total_rubric_marks != exam.max_marks
+
+        or total_weightage != 100
+
+    ):
+
+        return False, 'The examination rubric is incomplete.'
+
+    return True, 'All results are ready for publication.'
+
+
+# ==========================================================
+# Convert Examination Result Summary into Dictionary
+# ==========================================================
+
+def admin_result_to_dict(exam):
+
+    result_data = exam_to_dict(exam)
+
+    progress = get_admin_result_progress(exam)
+
+    can_publish, message = (
+
+        check_result_publication_permission(
+
+            exam,
+
+            progress
+
+        )
+
+    )
+
+    if exam.results_published:
+
+        publication_status = 'Published'
+
+    elif can_publish:
+
+        publication_status = 'Ready to Publish'
+
+    elif exam.status == 'Draft':
+
+        publication_status = 'Draft'
+
+    else:
+
+        publication_status = 'Not Ready'
+
+    result_data.update(progress)
+
+    result_data.update({
+
+        'publication_status': publication_status,
+
+        'can_publish': can_publish,
+
+        'publication_message': message
+
+    })
+
+    return result_data
+
+
+# ==========================================================
+# Convert Student Evaluation into Dictionary
+# ==========================================================
+
+def admin_student_evaluation_to_dict(
+    booking,
+    exam
+):
+
+    booking_data = admin_booking_to_dict(booking)
+
+    evaluation = get_valid_result_evaluation(booking)
+
+    valid_evaluation = (
+
+        booking.status == 'Completed'
+
+        and evaluation is not None
+
+        and check_result_evaluation_marks(
+
+            booking,
+
+            exam,
+
+            evaluation
+
+        )
+
+    )
+
+    if booking.status == 'Cancelled':
+
+        evaluation_status = 'Not Applicable'
+
+    elif booking.status == 'Booked':
+
+        evaluation_status = 'Awaiting Completion'
+
+    elif not evaluation:
+
+        evaluation_status = 'Pending Evaluation'
+
+    elif not valid_evaluation:
+
+        evaluation_status = 'Invalid Evaluation'
+
+    elif exam.results_published:
+
+        evaluation_status = 'Published'
+
+    else:
+
+        evaluation_status = 'Evaluated'
+
+    total_marks = (
+
+        evaluation.total_marks
+
+        if valid_evaluation else None
+
+    )
+
+    percentage = (
+
+        round(
+
+            total_marks / exam.max_marks * 100,
+
+            2
+
+        )
+
+        if total_marks is not None
+        and exam.max_marks > 0
+
+        else None
+
+    )
+
+    booking_data.update({
+
+        'evaluation_status': evaluation_status,
+
+        'evaluation_valid': valid_evaluation,
+
+        'total_marks': total_marks,
+
+        'percentage': percentage,
+
+        'remarks': (
+
+            evaluation.remarks
+
+            if valid_evaluation else ''
+
+        ),
+
+        'evaluation_date': (
+
+            evaluation.evaluation_date.isoformat()
+
+            if evaluation
+            and evaluation.evaluation_date
+
+            else None
+
+        ),
+
+        'results_published': exam.results_published
+
+    })
+
+    if valid_evaluation:
+
+        examiner = db.session.get(
+
+            GradeXUser,
+
+            evaluation.examiner_id
+
+        )
+
+        booking_data['examiner_id'] = evaluation.examiner_id
+
+        booking_data['examiner_name'] = (
+
+            examiner.name if examiner else ''
+
+        )
+
+    return booking_data
+
+
+# ==========================================================
+# GET ALL EXAMINATION RESULT SUMMARIES
+# ==========================================================
+
+@app.route('/api/admin/results', methods=['GET'])
+@admin_required
+def get_admin_results():
+
+    search = request.args.get(
+
+        'search', ''
+
+    ).strip()
+
+    course_id = request.args.get(
+
+        'course_id', ''
+
+    ).strip()
+
+    publication_status = request.args.get(
+
+        'publication_status', ''
+
+    ).strip()
+
+    query = GradeXExam.query
+
+    if course_id:
+
+        if (
+
+            not course_id.isascii()
+
+            or not course_id.isdigit()
+
+            or len(course_id) > 18
+
+            or int(course_id) <= 0
+
+        ):
+
+            return jsonify({
+
+                'message': 'Invalid course ID.'
+
+            }), 400
+
+        query = query.filter(
+
+            GradeXExam.course_id == int(course_id)
+
+        )
+
+    allowed_statuses = [
+
+        'Published',
+
+        'Ready to Publish',
+
+        'Not Ready',
+
+        'Draft'
+
+    ]
+
+    if (
+
+        publication_status
+
+        and publication_status not in allowed_statuses
+
+    ):
+
+        return jsonify({
+
+            'message': 'Invalid publication status.'
+
+        }), 400
+
+    examinations = query.order_by(
+
+        GradeXExam.exam_end_date.desc(),
+
+        GradeXExam.id.desc()
+
+    ).all()
+
+    results = [
+
+        admin_result_to_dict(exam)
+
+        for exam in examinations
+
+    ]
+
+    if search:
+
+        search_value = search.casefold()
+
+        results = [
+
+            result
+
+            for result in results
+
+            if any(
+
+                search_value in str(value).casefold()
+
+                for value in [
+
+                    result['exam_name'],
+
+                    result['course_name'],
+
+                    result['examiner_name'],
+
+                    result['exam_type']
+
+                ]
+
+            )
+
+        ]
+
+    if publication_status:
+
+        results = [
+
+            result
+
+            for result in results
+
+            if result['publication_status']
+            == publication_status
+
+        ]
+
+    return jsonify({
+
+        'matching_examinations': len(results),
+
+        'examinations': results
+
+    }), 200
+
+
+# ==========================================================
+# GET RESULT PUBLICATION STATISTICS
+# ==========================================================
+
+@app.route(
+    '/api/admin/results/statistics',
+    methods=['GET']
+)
+@admin_required
+def get_admin_result_statistics():
+
+    examinations = GradeXExam.query.all()
+
+    results = [
+
+        admin_result_to_dict(exam)
+
+        for exam in examinations
+
+    ]
+
+    total_completed = sum(
+
+        result['completed_bookings']
+
+        for result in results
+
+    )
+
+    total_evaluated = sum(
+
+        result['evaluated_bookings']
+
+        for result in results
+
+    )
+
+    return jsonify({
+
+        'total_examinations': len(results),
+
+        'published_examinations': sum(
+
+            result['results_published']
+
+            for result in results
+
+        ),
+
+        'unpublished_examinations': sum(
+
+            not result['results_published']
+
+            for result in results
+
+        ),
+
+        'ready_to_publish': sum(
+
+            result['can_publish']
+
+            for result in results
+
+        ),
+
+        'not_ready': sum(
+
+            result['publication_status'] == 'Not Ready'
+
+            for result in results
+
+        ),
+
+        'draft_examinations': sum(
+
+            result['publication_status'] == 'Draft'
+
+            for result in results
+
+        ),
+
+        'completed_bookings': total_completed,
+
+        'evaluated_bookings': total_evaluated,
+
+        'pending_evaluations': sum(
+
+            result['pending_evaluations']
+
+            for result in results
+
+        ),
+
+        'invalid_evaluations': sum(
+
+            result['invalid_evaluations']
+
+            for result in results
+
+        ),
+
+        'published_results': sum(
+
+            result['evaluated_bookings']
+
+            for result in results
+
+            if result['results_published']
+
+        ),
+
+        'unpublished_results': sum(
+
+            result['evaluated_bookings']
+
+            for result in results
+
+            if not result['results_published']
+
+        ),
+
+        'evaluation_progress': (
+
+            round(
+
+                total_evaluated / total_completed * 100,
+
+                2
+
+            )
+
+            if total_completed else 0
+
+        )
+
+    }), 200
+
+
+# ==========================================================
+# GET RESULT FILTER OPTIONS
+# ==========================================================
+
+@app.route(
+    '/api/admin/results/filters',
+    methods=['GET']
+)
+@admin_required
+def get_admin_result_filters():
+
+    courses = GradeXCourse.query.order_by(
+
+        GradeXCourse.course_name.asc()
+
+    ).all()
+
+    return jsonify({
+
+        'courses': [
+
+            {
+
+                'id': course.id,
+
+                'course_code': course.course_code,
+
+                'course_name': course.course_name
+
+            }
+
+            for course in courses
+
+        ],
+
+        'publication_statuses': [
+
+            'Published',
+
+            'Ready to Publish',
+
+            'Not Ready',
+
+            'Draft'
+
+        ],
+
+        'evaluation_statuses': [
+
+            'Awaiting Completion',
+
+            'Pending Evaluation',
+
+            'Invalid Evaluation',
+
+            'Evaluated',
+
+            'Published',
+
+            'Not Applicable'
+
+        ]
+
+    }), 200
+
+
+# ==========================================================
+# GET INDIVIDUAL EXAMINATION RESULT DETAILS
+# ==========================================================
+
+@app.route(
+    '/api/admin/results/<int:exam_id>',
+    methods=['GET']
+)
+@admin_required
+def get_admin_result_details(exam_id):
+
+    exam = db.session.get(
+
+        GradeXExam,
+
+        exam_id
+
+    )
+
+    if not exam:
+
+        return jsonify({
+
+            'message': 'Examination not found.'
+
+        }), 404
+
+    questions = GradeXQuestion.query.filter_by(
+
+        exam_id=exam.id
+
+    ).order_by(
+
+        GradeXQuestion.id.asc()
+
+    ).all()
+
+    return jsonify({
+
+        'examination': admin_result_to_dict(exam),
+
+        'rubric': [
+
+            {
+
+                'question_id': question.id,
+
+                'question': question.question,
+
+                'description': question.description,
+
+                'max_marks': question.marks,
+
+                'weightage': question.weightage
+
+            }
+
+            for question in questions
+
+        ],
+
+        'total_questions': len(questions),
+
+        'total_rubric_marks': sum(
+
+            question.marks
+
+            for question in questions
+
+        ),
+
+        'total_rubric_weightage': sum(
+
+            question.weightage
+
+            for question in questions
+
+        )
+
+    }), 200
+
+
+# ==========================================================
+# GET STUDENT EVALUATIONS FOR AN EXAMINATION
+# ==========================================================
+
+@app.route(
+    '/api/admin/results/<int:exam_id>/evaluations',
+    methods=['GET']
+)
+@admin_required
+def get_admin_examination_evaluations(exam_id):
+
+    exam = db.session.get(
+
+        GradeXExam,
+
+        exam_id
+
+    )
+
+    if not exam:
+
+        return jsonify({
+
+            'message': 'Examination not found.'
+
+        }), 404
+
+    search = request.args.get(
+
+        'search', ''
+
+    ).strip()
+
+    evaluation_status = request.args.get(
+
+        'evaluation_status', ''
+
+    ).strip()
+
+    allowed_statuses = [
+
+        'Awaiting Completion',
+
+        'Pending Evaluation',
+
+        'Invalid Evaluation',
+
+        'Evaluated',
+
+        'Published',
+
+        'Not Applicable'
+
+    ]
+
+    if (
+
+        evaluation_status
+
+        and evaluation_status not in allowed_statuses
+
+    ):
+
+        return jsonify({
+
+            'message': 'Invalid evaluation status.'
+
+        }), 400
+
+    bookings = get_admin_result_bookings(exam.id)
+
+    evaluations = [
+
+        admin_student_evaluation_to_dict(
+
+            booking,
+
+            exam
+
+        )
+
+        for booking in bookings
+
+    ]
+
+    if search:
+
+        search_value = search.casefold()
+
+        evaluations = [
+
+            evaluation
+
+            for evaluation in evaluations
+
+            if any(
+
+                search_value in str(value).casefold()
+
+                for value in [
+
+                    evaluation['student_name'],
+
+                    evaluation['student_email'],
+
+                    evaluation['student_id'],
+
+                    evaluation['examiner_name']
+
+                ]
+
+            )
+
+        ]
+
+    if evaluation_status:
+
+        evaluations = [
+
+            evaluation
+
+            for evaluation in evaluations
+
+            if evaluation['evaluation_status']
+            == evaluation_status
+
+        ]
+
+    return jsonify({
+
+        'exam_id': exam.id,
+
+        'exam_name': exam.exam_name,
+
+        'max_marks': exam.max_marks,
+
+        'results_published': exam.results_published,
+
+        'matching_evaluations': len(evaluations),
+
+        'evaluations': evaluations
+
+    }), 200
+
+
+# ==========================================================
+# PUBLISH EXAMINATION RESULTS
+# ==========================================================
+
+@app.route(
+    '/api/admin/results/<int:exam_id>/publish',
+    methods=['PATCH']
+)
+@admin_required
+def publish_admin_examination_results(exam_id):
+
+    try:
+
+        begin_booking_transaction()
+
+        exam = db.session.get(
+
+            GradeXExam,
+
+            exam_id
+
+        )
+
+        if not exam:
+
+            db.session.rollback()
+
+            return jsonify({
+
+                'message': 'Examination not found.'
+
+            }), 404
+
+        progress = get_admin_result_progress(exam)
+
+        allowed, message = (
+
+            check_result_publication_permission(
+
+                exam,
+
+                progress
+
+            )
+
+        )
+
+        if not allowed:
+
+            db.session.rollback()
+
+            return jsonify({
+
+                'message': message
+
+            }), 409
+
+        bookings = get_admin_result_bookings(exam.id)
+
+        # Publish Results
+
+        exam.results_published = True
+
+        exam.status = 'Completed'
+
+        exam.slot_open = False
+
+        exam.booking_open = False
+
+        notified_students = set()
+
+        # Notify Students with Completed Evaluations
+
+        for booking in bookings:
+
+            if booking.status != 'Completed':
+
+                continue
+
+            evaluation = get_valid_result_evaluation(
+
+                booking
+
+            )
+
+            if not evaluation:
+
+                raise ValueError(
+
+                    'Evaluation missing during publication.'
+
+                )
+
+            if booking.user_id in notified_students:
+
+                continue
+
+            create_student_booking_alert(
+
+                booking.user_id,
+
+                f'Results for {exam.exam_name} have been '
+
+                f'published. You can now view your marks, '
+
+                f'percentage and examiner remarks in '
+
+                f'the Results section.'
+
+            )
+
+            notified_students.add(booking.user_id)
+
+        db.session.flush()
+
+        result_data = admin_result_to_dict(exam)
+
+        db.session.commit()
+
+        return jsonify({
+
+            'message': 'Examination results published successfully.',
+
+            'published_results': progress['evaluated_bookings'],
+
+            'notified_students': len(notified_students),
+
+            'examination': result_data
+
+        }), 200
+
+    except IntegrityError:
+
+        db.session.rollback()
+
+        app.logger.exception(
+
+            'Result publication integrity error.'
+
+        )
+
+        return jsonify({
+
+            'message': 'Unable to publish due to conflicting records.'
+
+        }), 409
+
+    except OperationalError:
+
+        db.session.rollback()
+
+        app.logger.exception(
+
+            'Database error during result publication.'
+
+        )
+
+        return jsonify({
+
+            'message': 'Database temporarily unavailable. Please try again.'
+
+        }), 503
+
+    except Exception:
+
+        db.session.rollback()
+
+        app.logger.exception(
+
+            'Unable to publish examination results.'
+
+        )
+
+        return jsonify({
+
+            'message': 'Unable to publish examination results.'
+
+        }), 500
+
+
+# ==========================================================
+# ADMIN REPORTS AND STATISTICS
+# ==========================================================
+
+
+# ==========================================================
+# Calculate Percentage
+# ==========================================================
+
+def report_percentage(value, total):
+
+    if not total:
+
+        return 0.0
+
+    return round(value / total * 100, 2)
+
+
+# ==========================================================
+# Calculate Published Result Statistics
+# ==========================================================
+
+def calculate_report_performance(records):
+
+    percentages = []
+
+    total_marks = 0
+
+    total_max_marks = 0
+
+    for evaluation, exam in records:
+
+        if exam.max_marks <= 0:
+
+            continue
+
+        total_marks += evaluation.total_marks
+
+        total_max_marks += exam.max_marks
+
+        percentages.append(
+
+            evaluation.total_marks / exam.max_marks * 100
+
+        )
+
+    return {
+
+        'published_results': len(percentages),
+
+        'total_marks_obtained': total_marks,
+
+        'total_max_marks': total_max_marks,
+
+        'average_percentage': (
+
+            round(sum(percentages) / len(percentages), 2)
+
+            if percentages else None
+
+        ),
+
+        'highest_percentage': (
+
+            round(max(percentages), 2)
+
+            if percentages else None
+
+        ),
+
+        'lowest_percentage': (
+
+            round(min(percentages), 2)
+
+            if percentages else None
+
+        ),
+
+        'overall_percentage': (
+
+            report_percentage(total_marks, total_max_marks)
+
+            if total_max_marks else None
+
+        )
+
+    }
+
+
+# ==========================================================
+# Retrieve Published Evaluation Records
+# ==========================================================
+
+def get_report_published_results():
+
+    return db.session.query(
+
+        GradeXEvaluation,
+
+        GradeXExam
+
+    ).join(
+
+        GradeXBooking,
+
+        GradeXEvaluation.booking_id == GradeXBooking.id
+
+    ).join(
+
+        GradeXSlot,
+
+        GradeXBooking.slot_id == GradeXSlot.id
+
+    ).join(
+
+        GradeXExam,
+
+        GradeXSlot.exam_id == GradeXExam.id
+
+    ).filter(
+
+        GradeXBooking.status == 'Completed',
+
+        GradeXEvaluation.status == 'Submitted',
+
+        GradeXEvaluation.student_id == GradeXBooking.user_id,
+
+        GradeXExam.results_published.is_(True)
+
+    )
+
+
+# ==========================================================
+# GET OVERALL PLATFORM REPORT
+# ==========================================================
+
+@app.route('/api/admin/reports/overview', methods=['GET'])
+@admin_required
+def get_admin_report_overview():
+
+    total_students = GradeXUser.query.filter_by(
+
+        role='student'
+
+    ).count()
+
+    active_students = GradeXUser.query.filter_by(
+
+        role='student',
+
+        is_blocked=False
+
+    ).count()
+
+    total_examiners = GradeXUser.query.filter_by(
+
+        role='examiner'
+
+    ).count()
+
+    active_examiners = GradeXUser.query.filter_by(
+
+        role='examiner',
+
+        is_blocked=False
+
+    ).count()
+
+    total_courses = GradeXCourse.query.count()
+
+    active_courses = GradeXCourse.query.filter_by(
+
+        status='Active'
+
+    ).count()
+
+    total_examinations = GradeXExam.query.count()
+
+    draft_examinations = GradeXExam.query.filter_by(
+
+        status='Draft'
+
+    ).count()
+
+    active_examinations = GradeXExam.query.filter_by(
+
+        status='Active'
+
+    ).count()
+
+    completed_examinations = GradeXExam.query.filter_by(
+
+        status='Completed'
+
+    ).count()
+
+    published_examinations = GradeXExam.query.filter_by(
+
+        results_published=True
+
+    ).count()
+
+    total_slots = GradeXSlot.query.count()
+
+    available_slots = GradeXSlot.query.filter_by(
+
+        status='Available'
+
+    ).count()
+
+    full_slots = GradeXSlot.query.filter_by(
+
+        status='Full'
+
+    ).count()
+
+    total_bookings = GradeXBooking.query.count()
+
+    active_bookings = GradeXBooking.query.filter_by(
+
+        status='Booked'
+
+    ).count()
+
+    completed_bookings = GradeXBooking.query.filter_by(
+
+        status='Completed'
+
+    ).count()
+
+    cancelled_bookings = GradeXBooking.query.filter_by(
+
+        status='Cancelled'
+
+    ).count()
+
+    evaluated_bookings = GradeXBooking.query.join(
+
+        GradeXEvaluation,
+
+        GradeXBooking.id == GradeXEvaluation.booking_id
+
+    ).filter(
+
+        GradeXBooking.status == 'Completed',
+
+        GradeXEvaluation.status == 'Submitted',
+
+        GradeXEvaluation.student_id == GradeXBooking.user_id
+
+    ).count()
+
+    pending_evaluations = max(
+
+        completed_bookings - evaluated_bookings,
+
+        0
+
+    )
+
+    published_records = get_report_published_results().all()
+
+    performance = calculate_report_performance(
+
+        published_records
+
+    )
+
+    return jsonify({
+
+        'total_students': total_students,
+
+        'active_students': active_students,
+
+        'blocked_students': total_students - active_students,
+
+        'total_examiners': total_examiners,
+
+        'active_examiners': active_examiners,
+
+        'blocked_examiners': total_examiners - active_examiners,
+
+        'total_courses': total_courses,
+
+        'active_courses': active_courses,
+
+        'inactive_courses': total_courses - active_courses,
+
+        'total_examinations': total_examinations,
+
+        'draft_examinations': draft_examinations,
+
+        'active_examinations': active_examinations,
+
+        'completed_examinations': completed_examinations,
+
+        'published_examinations': published_examinations,
+
+        'unpublished_examinations': (
+
+            total_examinations - published_examinations
+
+        ),
+
+        'total_slots': total_slots,
+
+        'available_slots': available_slots,
+
+        'full_slots': full_slots,
+
+        'total_bookings': total_bookings,
+
+        'active_bookings': active_bookings,
+
+        'completed_bookings': completed_bookings,
+
+        'cancelled_bookings': cancelled_bookings,
+
+        'evaluated_bookings': evaluated_bookings,
+
+        'pending_evaluations': pending_evaluations,
+
+        'examination_completion_rate': report_percentage(
+
+            completed_examinations,
+
+            total_examinations
+
+        ),
+
+        'booking_completion_rate': report_percentage(
+
+            completed_bookings,
+
+            total_bookings
+
+        ),
+
+        'cancellation_rate': report_percentage(
+
+            cancelled_bookings,
+
+            total_bookings
+
+        ),
+
+        'evaluation_completion_rate': report_percentage(
+
+            evaluated_bookings,
+
+            completed_bookings
+
+        ),
+
+        'performance': performance
+
+    }), 200
+
+
+# ==========================================================
+# GET COURSE-WISE REPORT
+# ==========================================================
+
+@app.route('/api/admin/reports/courses', methods=['GET'])
+@admin_required
+def get_admin_course_reports():
+
+    courses = GradeXCourse.query.order_by(
+
+        GradeXCourse.course_name.asc()
+
+    ).all()
+
+    reports = []
+
+    for course in courses:
+
+        examinations = GradeXExam.query.filter_by(
+
+            course_id=course.id
+
+        ).all()
+
+        exam_ids = [
+
+            exam.id for exam in examinations
+
+        ]
+
+        slots = GradeXSlot.query.filter(
+
+            GradeXSlot.exam_id.in_(exam_ids)
+
+        ).all()
+
+        slot_ids = [
+
+            slot.id for slot in slots
+
+        ]
+
+        bookings = GradeXBooking.query.filter(
+
+            GradeXBooking.slot_id.in_(slot_ids)
+
+        ).all()
+
+        completed_bookings = sum(
+
+            booking.status == 'Completed'
+
+            for booking in bookings
+
+        )
+
+        cancelled_bookings = sum(
+
+            booking.status == 'Cancelled'
+
+            for booking in bookings
+
+        )
+
+        active_bookings = sum(
+
+            booking.status == 'Booked'
+
+            for booking in bookings
+
+        )
+
+        unique_students = len({
+
+            booking.user_id
+
+            for booking in bookings
+
+            if booking.status in ['Booked', 'Completed']
+
+        })
+
+        published_records = get_report_published_results().filter(
+
+            GradeXExam.course_id == course.id
+
+        ).all()
+
+        performance = calculate_report_performance(
+
+            published_records
+
+        )
+
+        total_capacity = sum(
+
+            slot.capacity for slot in slots
+
+        )
+
+        occupied_seats = active_bookings + completed_bookings
+
+        reports.append({
+
+            'course_id': course.id,
+
+            'course_code': course.course_code,
+
+            'course_name': course.course_name,
+
+            'course_status': course.status,
+
+            'total_examinations': len(examinations),
+
+            'active_examinations': sum(
+
+                exam.status == 'Active'
+
+                for exam in examinations
+
+            ),
+
+            'completed_examinations': sum(
+
+                exam.status == 'Completed'
+
+                for exam in examinations
+
+            ),
+
+            'published_examinations': sum(
+
+                exam.results_published
+
+                for exam in examinations
+
+            ),
+
+            'total_slots': len(slots),
+
+            'total_capacity': total_capacity,
+
+            'occupied_seats': occupied_seats,
+
+            'total_bookings': len(bookings),
+
+            'active_bookings': active_bookings,
+
+            'completed_bookings': completed_bookings,
+
+            'cancelled_bookings': cancelled_bookings,
+
+            'unique_students': unique_students,
+
+            'capacity_utilization': report_percentage(
+
+                occupied_seats,
+
+                total_capacity
+
+            ),
+
+            'performance': performance
+
+        })
+
+    return jsonify({
+
+        'total_courses': len(reports),
+
+        'courses': reports
+
+    }), 200
+
+
+# ==========================================================
+# GET EXAMINER ACTIVITY REPORT
+# ==========================================================
+
+@app.route('/api/admin/reports/examiners', methods=['GET'])
+@admin_required
+def get_admin_examiner_reports():
+
+    examiners = GradeXUser.query.filter_by(
+
+        role='examiner'
+
+    ).order_by(
+
+        GradeXUser.name.asc()
+
+    ).all()
+
+    reports = []
+
+    for examiner in examiners:
+
+        profile = GradeXStaffProfile.query.filter_by(
+
+            user_id=examiner.id
+
+        ).first()
+
+        assigned_examinations = GradeXExam.query.filter_by(
+
+            examiner_id=examiner.id
+
+        ).all()
+
+        total_slots = GradeXSlot.query.filter_by(
+
+            examiner_id=examiner.id
+
+        ).count()
+
+        bookings = get_examiner_booking_query(
+
+            examiner.id
+
+        ).all()
+
+        completed_bookings = [
+
+            booking
+
+            for booking in bookings
+
+            if booking.status == 'Completed'
+
+        ]
+
+        evaluated_bookings = 0
+
+        pending_evaluations = 0
+
+        for booking in completed_bookings:
+
+            evaluation = get_valid_result_evaluation(
+
+                booking
+
+            )
+
+            if evaluation:
+
+                evaluated_bookings += 1
+
+            else:
+
+                pending_evaluations += 1
+
+        submitted_evaluations = GradeXEvaluation.query.filter_by(
+
+            examiner_id=examiner.id,
+
+            status='Submitted'
+
+        ).count()
+
+        unique_students = len({
+
+            booking.user_id
+
+            for booking in completed_bookings
+
+        })
+
+        published_records = get_report_published_results().filter(
+
+            GradeXEvaluation.examiner_id == examiner.id
+
+        ).all()
+
+        performance = calculate_report_performance(
+
+            published_records
+
+        )
+
+        reports.append({
+
+            'examiner_id': examiner.id,
+
+            'examiner_name': examiner.name,
+
+            'email': examiner.email,
+
+            'department': (
+
+                profile.department if profile else ''
+
+            ),
+
+            'is_blocked': examiner.is_blocked,
+
+            'assigned_examinations': len(assigned_examinations),
+
+            'active_examinations': sum(
+
+                exam.status == 'Active'
+
+                for exam in assigned_examinations
+
+            ),
+
+            'completed_examinations': sum(
+
+                exam.status == 'Completed'
+
+                for exam in assigned_examinations
+
+            ),
+
+            'total_slots': total_slots,
+
+            'total_bookings': len(bookings),
+
+            'active_bookings': sum(
+
+                booking.status == 'Booked'
+
+                for booking in bookings
+
+            ),
+
+            'completed_bookings': len(completed_bookings),
+
+            'cancelled_bookings': sum(
+
+                booking.status == 'Cancelled'
+
+                for booking in bookings
+
+            ),
+
+            'evaluated_bookings': evaluated_bookings,
+
+            'submitted_evaluations': submitted_evaluations,
+
+            'pending_evaluations': pending_evaluations,
+
+            'unique_students': unique_students,
+
+            'evaluation_completion_rate': report_percentage(
+
+                evaluated_bookings,
+
+                len(completed_bookings)
+
+            ),
+
+            'performance': performance
+
+        })
+
+    reports.sort(
+
+        key=lambda item: (
+
+            -item['submitted_evaluations'],
+
+            -item['completed_bookings'],
+
+            item['examiner_name'].casefold()
+
+        )
+
+    )
+
+    most_active_examiner = None
+
+    if reports and reports[0]['submitted_evaluations'] > 0:
+
+        most_active_examiner = reports[0]
+
+    return jsonify({
+
+        'total_examiners': len(reports),
+
+        'most_active_examiner': most_active_examiner,
+
+        'examiners': reports
+
+    }), 200
+
+
+# ==========================================================
+# GET STUDENT PERFORMANCE REPORT
+# ==========================================================
+
+@app.route('/api/admin/reports/students', methods=['GET'])
+@admin_required
+def get_admin_student_reports():
+
+    search = request.args.get(
+
+        'search', ''
+
+    ).strip()
+
+    query = GradeXUser.query.filter_by(
+
+        role='student'
+
+    )
+
+    students = query.order_by(
+
+        GradeXUser.name.asc()
+
+    ).all()
+
+    reports = []
+
+    for student in students:
+
+        if search:
+
+            search_value = search.casefold()
+
+            if not any(
+
+                search_value in str(value).casefold()
+
+                for value in [
+
+                    student.id,
+
+                    student.name,
+
+                    student.email
+
+                ]
+
+            ):
+
+                continue
+
+        bookings = GradeXBooking.query.filter_by(
+
+            user_id=student.id
+
+        ).all()
+
+        completed_bookings = [
+
+            booking
+
+            for booking in bookings
+
+            if booking.status == 'Completed'
+
+        ]
+
+        pending_evaluations = 0
+
+        evaluated_bookings = 0
+
+        for booking in completed_bookings:
+
+            evaluation = get_valid_result_evaluation(
+
+                booking
+
+            )
+
+            if evaluation:
+
+                evaluated_bookings += 1
+
+            else:
+
+                pending_evaluations += 1
+
+        published_records = get_report_published_results().filter(
+
+            GradeXEvaluation.student_id == student.id
+
+        ).all()
+
+        performance = calculate_report_performance(
+
+            published_records
+
+        )
+
+        reports.append({
+
+            'student_id': student.id,
+
+            'student_name': student.name,
+
+            'email': student.email,
+
+            'is_blocked': student.is_blocked,
+
+            'total_bookings': len(bookings),
+
+            'active_bookings': sum(
+
+                booking.status == 'Booked'
+
+                for booking in bookings
+
+            ),
+
+            'completed_bookings': len(completed_bookings),
+
+            'cancelled_bookings': sum(
+
+                booking.status == 'Cancelled'
+
+                for booking in bookings
+
+            ),
+
+            'evaluated_bookings': evaluated_bookings,
+
+            'pending_evaluations': pending_evaluations,
+
+            'unpublished_results': max(
+
+                evaluated_bookings
+
+                - performance['published_results'],
+
+                0
+
+            ),
+
+            'performance': performance
+
+        })
+
+    reports.sort(
+
+        key=lambda item: (
+
+            item['performance']['average_percentage'] is None,
+
+            -(item['performance']['average_percentage'] or 0),
+
+            item['student_name'].casefold()
+
+        )
+
+    )
+
+    return jsonify({
+
+        'matching_students': len(reports),
+
+        'students': reports
+
+    }), 200
+
+
+# ==========================================================
+# GET BOOKING AND SLOT UTILIZATION REPORT
+# ==========================================================
+
+@app.route('/api/admin/reports/bookings', methods=['GET'])
+@admin_required
+def get_admin_booking_reports():
+
+    slots = GradeXSlot.query.all()
+
+    bookings = GradeXBooking.query.all()
+
+    total_capacity = sum(
+
+        slot.capacity for slot in slots
+
+    )
+
+    active_bookings = sum(
+
+        booking.status == 'Booked'
+
+        for booking in bookings
+
+    )
+
+    completed_bookings = sum(
+
+        booking.status == 'Completed'
+
+        for booking in bookings
+
+    )
+
+    cancelled_bookings = sum(
+
+        booking.status == 'Cancelled'
+
+        for booking in bookings
+
+    )
+
+    occupied_seats = active_bookings + completed_bookings
+
+    unused_seats = max(
+
+        total_capacity - occupied_seats,
+
+        0
+
+    )
+
+    slot_reports = []
+
+    for slot in slots:
+
+        slot_bookings = [
+
+            booking
+
+            for booking in bookings
+
+            if booking.slot_id == slot.id
+
+        ]
+
+        booked_count = sum(
+
+            booking.status in ['Booked', 'Completed']
+
+            for booking in slot_bookings
+
+        )
+
+        exam = db.session.get(
+
+            GradeXExam,
+
+            slot.exam_id
+
+        )
+
+        examiner = db.session.get(
+
+            GradeXUser,
+
+            slot.examiner_id
+
+        )
+
+        slot_reports.append({
+
+            'slot_id': slot.id,
+
+            'exam_id': slot.exam_id,
+
+            'exam_name': exam.exam_name if exam else '',
+
+            'examiner_name': examiner.name if examiner else '',
+
+            'slot_date': slot.slot_date.isoformat(),
+
+            'slot_time': slot.slot_time.isoformat(),
+
+            'capacity': slot.capacity,
+
+            'occupied_seats': booked_count,
+
+            'unused_seats': max(
+
+                slot.capacity - booked_count,
+
+                0
+
+            ),
+
+            'cancelled_bookings': sum(
+
+                booking.status == 'Cancelled'
+
+                for booking in slot_bookings
+
+            ),
+
+            'status': slot.status,
+
+            'utilization_percentage': report_percentage(
+
+                booked_count,
+
+                slot.capacity
+
+            )
+
+        })
+
+    slot_reports.sort(
+
+        key=lambda item: (
+
+            -item['utilization_percentage'],
+
+            item['slot_date'],
+
+            item['slot_time']
+
+        )
+
+    )
+
+    return jsonify({
+
+        'total_slots': len(slots),
+
+        'total_capacity': total_capacity,
+
+        'occupied_seats': occupied_seats,
+
+        'unused_seats': unused_seats,
+
+        'total_bookings': len(bookings),
+
+        'active_bookings': active_bookings,
+
+        'completed_bookings': completed_bookings,
+
+        'cancelled_bookings': cancelled_bookings,
+
+        'capacity_utilization': report_percentage(
+
+            occupied_seats,
+
+            total_capacity
+
+        ),
+
+        'completion_rate': report_percentage(
+
+            completed_bookings,
+
+            len(bookings)
+
+        ),
+
+        'cancellation_rate': report_percentage(
+
+            cancelled_bookings,
+
+            len(bookings)
+
+        ),
+
+        'booking_status_distribution': [
+
+            {
+
+                'status': 'Booked',
+
+                'count': active_bookings
+
+            },
+
+            {
+
+                'status': 'Completed',
+
+                'count': completed_bookings
+
+            },
+
+            {
+
+                'status': 'Cancelled',
+
+                'count': cancelled_bookings
+
+            }
+
+        ],
+
+        'slots': slot_reports
+
+    }), 200
+
+
+# ==========================================================
+# GET MONTHLY EXAMINATION ACTIVITY REPORT
+# ==========================================================
+
+@app.route('/api/admin/reports/monthly', methods=['GET'])
+@admin_required
+def get_admin_monthly_reports():
+
+    year_value = request.args.get(
+
+        'year',
+
+        str(student_current_ist().year)
+
+    ).strip()
+
+    if (
+
+        not year_value.isascii()
+
+        or not year_value.isdigit()
+
+        or len(year_value) != 4
+
+        or not 1900 <= int(year_value) <= 9998
+
+    ):
+
+        return jsonify({
+
+            'message': 'Invalid report year.'
+
+        }), 400
+
+    year = int(year_value)
+
+    month_names = [
+
+        'January',
+
+        'February',
+
+        'March',
+
+        'April',
+
+        'May',
+
+        'June',
+
+        'July',
+
+        'August',
+
+        'September',
+
+        'October',
+
+        'November',
+
+        'December'
+
+    ]
+
+    monthly_reports = []
+
+    for month in range(1, 13):
+
+        start_date = date(year, month, 1)
+
+        if month == 12:
+
+            end_date = date(year + 1, 1, 1)
+
+        else:
+
+            end_date = date(year, month + 1, 1)
+
+        # Examinations scheduled during the month
+
+        examinations = GradeXExam.query.filter(
+
+            GradeXExam.exam_start_date < end_date,
+
+            GradeXExam.exam_end_date >= start_date
+
+        ).all()
+
+        slots = GradeXSlot.query.filter(
+
+            GradeXSlot.slot_date >= start_date,
+
+            GradeXSlot.slot_date < end_date
+
+        ).all()
+
+        slot_ids = [
+
+            slot.id for slot in slots
+
+        ]
+
+        bookings = GradeXBooking.query.filter(
+
+            GradeXBooking.slot_id.in_(slot_ids)
+
+        ).all()
+
+        completed_bookings = [
+
+            booking
+
+            for booking in bookings
+
+            if booking.status == 'Completed'
+
+        ]
+
+        evaluated_bookings = 0
+
+        examiner_activity = {}
+
+        conducted_exam_ids = set()
+
+        evaluated_student_ids = set()
+
+        for booking in completed_bookings:
+
+            slot = db.session.get(
+
+                GradeXSlot,
+
+                booking.slot_id
+
+            )
+
+            if slot:
+
+                conducted_exam_ids.add(slot.exam_id)
+
+            evaluation = get_valid_result_evaluation(
+
+                booking
+
+            )
+
+            if not evaluation:
+
+                continue
+
+            evaluated_bookings += 1
+
+            evaluated_student_ids.add(booking.user_id)
+
+            examiner_id = evaluation.examiner_id
+
+            examiner_activity[examiner_id] = (
+
+                examiner_activity.get(examiner_id, 0) + 1
+
+            )
+
+        most_active_examiner = None
+
+        if examiner_activity:
+
+            examiner_id, evaluation_count = sorted(
+
+                examiner_activity.items(),
+
+                key=lambda item: (-item[1], item[0])
+
+            )[0]
+
+            examiner = db.session.get(
+
+                GradeXUser,
+
+                examiner_id
+
+            )
+
+            most_active_examiner = {
+
+                'examiner_id': examiner_id,
+
+                'examiner_name': examiner.name if examiner else '',
+
+                'evaluated_bookings': evaluation_count
+
+            }
+
+        monthly_reports.append({
+
+            'month': month,
+
+            'month_name': month_names[month - 1],
+
+            'scheduled_examinations': len(examinations),
+
+            'conducted_examinations': len(conducted_exam_ids),
+
+            'total_slots': len(slots),
+
+            'total_bookings': len(bookings),
+
+            'active_bookings': sum(
+
+                booking.status == 'Booked'
+
+                for booking in bookings
+
+            ),
+
+            'completed_bookings': len(completed_bookings),
+
+            'cancelled_bookings': sum(
+
+                booking.status == 'Cancelled'
+
+                for booking in bookings
+
+            ),
+
+            'evaluated_bookings': evaluated_bookings,
+
+            'evaluated_students': len(evaluated_student_ids),
+
+            'pending_evaluations': (
+
+                len(completed_bookings) - evaluated_bookings
+
+            ),
+
+            'evaluation_completion_rate': report_percentage(
+
+                evaluated_bookings,
+
+                len(completed_bookings)
+
+            ),
+
+            'most_active_examiner': most_active_examiner
+
+        })
+
+    return jsonify({
+
+        'year': year,
+
+        'months': monthly_reports,
+
+        'annual_summary': {
+
+            'total_slots': sum(
+
+                month['total_slots']
+
+                for month in monthly_reports
+
+            ),
+
+            'total_bookings': sum(
+
+                month['total_bookings']
+
+                for month in monthly_reports
+
+            ),
+
+            'completed_bookings': sum(
+
+                month['completed_bookings']
+
+                for month in monthly_reports
+
+            ),
+
+            'cancelled_bookings': sum(
+
+                month['cancelled_bookings']
+
+                for month in monthly_reports
+
+            ),
+
+            'evaluated_bookings': sum(
+
+                month['evaluated_bookings']
+
+                for month in monthly_reports
+
+            ),
+
+            'pending_evaluations': sum(
+
+                month['pending_evaluations']
+
+                for month in monthly_reports
+
+            )
+
+        }
+
+    }), 200
+
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():
