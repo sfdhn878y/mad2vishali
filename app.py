@@ -8081,29 +8081,11 @@ def get_admin_booking_reports():
 
         ]
 
-        booked_count = sum(
+        booked_count = sum(booking.status in ['Booked', 'Completed'] for booking in slot_bookings)
 
-            booking.status in ['Booked', 'Completed']
+        exam = db.session.get(GradeXExam,slot.exam_id)
 
-            for booking in slot_bookings
-
-        )
-
-        exam = db.session.get(
-
-            GradeXExam,
-
-            slot.exam_id
-
-        )
-
-        examiner = db.session.get(
-
-            GradeXUser,
-
-            slot.examiner_id
-
-        )
+        examiner = db.session.get(GradeXUser,slot.examiner_id)
 
         slot_reports.append({
 
@@ -8123,47 +8105,15 @@ def get_admin_booking_reports():
 
             'occupied_seats': booked_count,
 
-            'unused_seats': max(
+            'unused_seats': max(slot.capacity - booked_count,0),
 
-                slot.capacity - booked_count,
-
-                0
-
-            ),
-
-            'cancelled_bookings': sum(
-
-                booking.status == 'Cancelled'
-
-                for booking in slot_bookings
-
-            ),
+            'cancelled_bookings': sum(booking.status == 'Cancelled' for booking in slot_bookings),
 
             'status': slot.status,
 
-            'utilization_percentage': report_percentage(
+            'utilization_percentage': report_percentage(booked_count, slot.capacity)})
 
-                booked_count,
-
-                slot.capacity
-
-            )
-
-        })
-
-    slot_reports.sort(
-
-        key=lambda item: (
-
-            -item['utilization_percentage'],
-
-            item['slot_date'],
-
-            item['slot_time']
-
-        )
-
-    )
+    slot_reports.sort(key=lambda item: (-item['utilization_percentage'],item['slot_date'],item['slot_time']))
 
     return jsonify({
 
@@ -8183,126 +8133,36 @@ def get_admin_booking_reports():
 
         'cancelled_bookings': cancelled_bookings,
 
-        'capacity_utilization': report_percentage(
+        'capacity_utilization': report_percentage(occupied_seats,total_capacity),
 
-            occupied_seats,
+        'completion_rate': report_percentage(completed_bookings,len(bookings)),
 
-            total_capacity
+        'cancellation_rate': report_percentage(cancelled_bookings, len(bookings)),
 
-        ),
+        'booking_status_distribution': [{'status': 'Booked', 'count': active_bookings},
 
-        'completion_rate': report_percentage(
+            {'status': 'Completed', 'count': completed_bookings},
 
-            completed_bookings,
-
-            len(bookings)
-
-        ),
-
-        'cancellation_rate': report_percentage(
-
-            cancelled_bookings,
-
-            len(bookings)
-
-        ),
-
-        'booking_status_distribution': [
-
-            {
-
-                'status': 'Booked',
-
-                'count': active_bookings
-
-            },
-
-            {
-
-                'status': 'Completed',
-
-                'count': completed_bookings
-
-            },
-
-            {
-
-                'status': 'Cancelled',
-
-                'count': cancelled_bookings
-
-            }
-
-        ],
-
-        'slots': slot_reports
-
-    }), 200
+            {'status': 'Cancelled', 'count': cancelled_bookings}],'slots': slot_reports}), 200
 
 
-# ==========================================================
 # GET MONTHLY EXAMINATION ACTIVITY REPORT
-# ==========================================================
 
 @app.route('/api/admin/reports/monthly', methods=['GET'])
 @admin_required
 def get_admin_monthly_reports():
 
-    year_value = request.args.get(
+    year_value = request.args.get('year',str(student_current_ist().year)).strip()
 
-        'year',
+    if (not year_value.isascii() or not year_value.isdigit() or len(year_value) != 4 or not 1900 <= int(year_value) <= 9998):
 
-        str(student_current_ist().year)
-
-    ).strip()
-
-    if (
-
-        not year_value.isascii()
-
-        or not year_value.isdigit()
-
-        or len(year_value) != 4
-
-        or not 1900 <= int(year_value) <= 9998
-
-    ):
-
-        return jsonify({
-
-            'message': 'Invalid report year.'
-
-        }), 400
+        return jsonify({'message': 'Invalid report year.'}), 400
 
     year = int(year_value)
 
-    month_names = [
+    month_names = ['January', 'February', 'March', 'April', 'May', 'June',
 
-        'January',
-
-        'February',
-
-        'March',
-
-        'April',
-
-        'May',
-
-        'June',
-
-        'July',
-
-        'August',
-
-        'September',
-
-        'October',
-
-        'November',
-
-        'December'
-
-    ]
+        'July', 'August', 'September', 'October', 'November', 'December']
 
     monthly_reports = []
 
@@ -8320,43 +8180,15 @@ def get_admin_monthly_reports():
 
         # Examinations scheduled during the month
 
-        examinations = GradeXExam.query.filter(
+        examinations = GradeXExam.query.filter(GradeXExam.exam_start_date < end_date, GradeXExam.exam_end_date >= start_date).all()
 
-            GradeXExam.exam_start_date < end_date,
+        slots = GradeXSlot.query.filter(GradeXSlot.slot_date >= start_date,GradeXSlot.slot_date < end_date).all()
 
-            GradeXExam.exam_end_date >= start_date
+        slot_ids = [slot.id for slot in slots]
 
-        ).all()
+        bookings = GradeXBooking.query.filter(GradeXBooking.slot_id.in_(slot_ids)).all()
 
-        slots = GradeXSlot.query.filter(
-
-            GradeXSlot.slot_date >= start_date,
-
-            GradeXSlot.slot_date < end_date
-
-        ).all()
-
-        slot_ids = [
-
-            slot.id for slot in slots
-
-        ]
-
-        bookings = GradeXBooking.query.filter(
-
-            GradeXBooking.slot_id.in_(slot_ids)
-
-        ).all()
-
-        completed_bookings = [
-
-            booking
-
-            for booking in bookings
-
-            if booking.status == 'Completed'
-
-        ]
+        completed_bookings = [booking for booking in bookings if booking.status == 'Completed']
 
         evaluated_bookings = 0
 
@@ -8368,23 +8200,13 @@ def get_admin_monthly_reports():
 
         for booking in completed_bookings:
 
-            slot = db.session.get(
-
-                GradeXSlot,
-
-                booking.slot_id
-
-            )
+            slot = db.session.get(GradeXSlot,booking.slot_id)
 
             if slot:
 
                 conducted_exam_ids.add(slot.exam_id)
 
-            evaluation = get_valid_result_evaluation(
-
-                booking
-
-            )
+            evaluation = get_valid_result_evaluation(booking)
 
             if not evaluation:
 
@@ -8396,31 +8218,15 @@ def get_admin_monthly_reports():
 
             examiner_id = evaluation.examiner_id
 
-            examiner_activity[examiner_id] = (
-
-                examiner_activity.get(examiner_id, 0) + 1
-
-            )
+            examiner_activity[examiner_id] = (examiner_activity.get(examiner_id, 0) + 1)
 
         most_active_examiner = None
 
         if examiner_activity:
 
-            examiner_id, evaluation_count = sorted(
+            examiner_id, evaluation_count = sorted(examiner_activity.items(), key=lambda item: (-item[1], item[0]))[0]
 
-                examiner_activity.items(),
-
-                key=lambda item: (-item[1], item[0])
-
-            )[0]
-
-            examiner = db.session.get(
-
-                GradeXUser,
-
-                examiner_id
-
-            )
+            examiner = db.session.get(GradeXUser, examiner_id)
 
             most_active_examiner = {
 
@@ -8428,9 +8234,7 @@ def get_admin_monthly_reports():
 
                 'examiner_name': examiner.name if examiner else '',
 
-                'evaluated_bookings': evaluation_count
-
-            }
+                'evaluated_bookings': evaluation_count}
 
         monthly_reports.append({
 
@@ -8446,105 +8250,34 @@ def get_admin_monthly_reports():
 
             'total_bookings': len(bookings),
 
-            'active_bookings': sum(
-
-                booking.status == 'Booked'
-
-                for booking in bookings
-
-            ),
+            'active_bookings': sum(booking.status == 'Booked' for booking in bookings),
 
             'completed_bookings': len(completed_bookings),
 
-            'cancelled_bookings': sum(
-
-                booking.status == 'Cancelled'
-
-                for booking in bookings
-
-            ),
+            'cancelled_bookings': sum(booking.status == 'Cancelled' for booking in bookings),
 
             'evaluated_bookings': evaluated_bookings,
 
             'evaluated_students': len(evaluated_student_ids),
 
-            'pending_evaluations': (
+            'pending_evaluations': (len(completed_bookings) - evaluated_bookings),
 
-                len(completed_bookings) - evaluated_bookings
+            'evaluation_completion_rate': report_percentage(evaluated_bookings, len(completed_bookings)),
+            'most_active_examiner': most_active_examiner})
 
-            ),
+    return jsonify({'year': year, 'months': monthly_reports,
 
-            'evaluation_completion_rate': report_percentage(
+        'annual_summary': {'total_slots': sum(month['total_slots'] for month in monthly_reports),
 
-                evaluated_bookings,
+            'total_bookings': sum(month['total_bookings'] for month in monthly_reports),
 
-                len(completed_bookings)
+            'completed_bookings': sum(month['completed_bookings'] for month in monthly_reports),
 
-            ),
+            'cancelled_bookings': sum(month['cancelled_bookings'] for month in monthly_reports),
 
-            'most_active_examiner': most_active_examiner
+            'evaluated_bookings': sum(month['evaluated_bookings'] for month in monthly_reports),
 
-        })
-
-    return jsonify({
-
-        'year': year,
-
-        'months': monthly_reports,
-
-        'annual_summary': {
-
-            'total_slots': sum(
-
-                month['total_slots']
-
-                for month in monthly_reports
-
-            ),
-
-            'total_bookings': sum(
-
-                month['total_bookings']
-
-                for month in monthly_reports
-
-            ),
-
-            'completed_bookings': sum(
-
-                month['completed_bookings']
-
-                for month in monthly_reports
-
-            ),
-
-            'cancelled_bookings': sum(
-
-                month['cancelled_bookings']
-
-                for month in monthly_reports
-
-            ),
-
-            'evaluated_bookings': sum(
-
-                month['evaluated_bookings']
-
-                for month in monthly_reports
-
-            ),
-
-            'pending_evaluations': sum(
-
-                month['pending_evaluations']
-
-                for month in monthly_reports
-
-            )
-
-        }
-
-    }), 200
+            'pending_evaluations': sum(month['pending_evaluations'] for month in monthly_reports)}}), 200
 
 
 # Database and Admin Initialization
