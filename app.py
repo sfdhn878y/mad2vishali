@@ -11,6 +11,7 @@ from flask_jwt_extended import (JWTManager,create_access_token,jwt_required,get_
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
 from urllib.parse import urlparse
+from cache_config import (generate_cache_key, get_cached_data, set_cached_data, invalidate_cache, COURSE_CACHE_TTL, EXAM_CACHE_TTL, SLOT_CACHE_TTL, RUBRIC_CACHE_TTL)
 
 
 # Flask application
@@ -28,6 +29,58 @@ app.config['JWT_TOKEN_LOCATION'] = ['headers']
 # Initialize database
 db = SQLAlchemy(app)
 
+
+# Track database modifications
+@event.listens_for(db.session, 'before_flush')
+def track_cache_changes(session, flush_context, instances):
+
+    changed_objects = (
+        list(session.new)
+        + list(session.dirty)
+        + list(session.deleted)
+    )
+
+    relevant_models = (
+        GradeXCourse,
+        GradeXExam,
+        GradeXQuestion,
+        GradeXSlot,
+        GradeXUser
+    )
+
+    if any(
+        isinstance(obj, relevant_models)
+        for obj in changed_objects
+    ):
+
+        session.info['invalidate_gradex_cache'] = True
+
+
+# Invalidate cache after successful database commit
+@event.listens_for(db.session, 'after_commit')
+def invalidate_after_commit(session):
+
+    if session.info.pop(
+        'invalidate_gradex_cache',
+        False
+    ):
+
+        invalidate_cache('courses:*')
+        invalidate_cache('examinations:*')
+        invalidate_cache('rubrics:*')
+        invalidate_cache('slots:*')
+
+
+# Clear pending invalidation after rollback
+@event.listens_for(db.session, 'after_rollback')
+def clear_pending_cache_invalidation(session):
+
+    session.info.pop(
+        'invalidate_gradex_cache',
+        None
+    )
+
+
 # Initialize JWT
 jwt = JWTManager(app)
 
@@ -43,6 +96,20 @@ def enable_foreign_keys(connection, connection_record):
 
 def current_time():
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+# Redis Cache Helper
+def get_or_load_cache(key, loader, ttl):
+
+    cached_data = get_cached_data(key)
+
+    if cached_data is not None:
+        return cached_data
+
+    data = loader()
+
+    set_cached_data(key, data, ttl)
+
+    return data
 
 # 1. User Model
 class GradeXUser(db.Model):
@@ -308,11 +375,33 @@ def validate_course(data):
     }, None
 
 # 1. View All Courses
+
+# 1. View All Courses
 @app.get('/api/courses')
 @admin_required
 def get_courses():
-    courses = GradeXCourse.query.order_by(GradeXCourse.id.desc()).all()
-    return jsonify([course_to_dict(course)for course in courses]), 200
+
+    cache_key = generate_cache_key('courses', 'all')
+
+    def load_courses():
+
+        courses = GradeXCourse.query.order_by(
+            GradeXCourse.id.desc()
+        ).all()
+
+        return [
+            course_to_dict(course)
+            for course in courses
+        ]
+
+    course_data = get_or_load_cache(
+        cache_key,
+        load_courses,
+        COURSE_CACHE_TTL
+    )
+
+    return jsonify(course_data), 200
+
 
 # 2. Add Course
 @app.post('/api/courses')
@@ -681,11 +770,36 @@ def validate_examination(data):
         'exam_end_date': exam_end_date}, None
 
 # 1. View All Examinations
+
+# 1. View All Examinations
 @app.get('/api/examinations')
 @admin_required
 def get_examinations():
-    examinations = GradeXExam.query.order_by(GradeXExam.id.desc()).all()
-    return jsonify([exam_to_dict(exam)for exam in examinations]), 200
+
+    cache_key = generate_cache_key(
+        'examinations',
+        'all'
+    )
+
+    def load_examinations():
+
+        examinations = GradeXExam.query.order_by(
+            GradeXExam.id.desc()
+        ).all()
+
+        return [
+            exam_to_dict(exam)
+            for exam in examinations
+        ]
+
+    examination_data = get_or_load_cache(
+        cache_key,
+        load_examinations,
+        EXAM_CACHE_TTL
+    )
+
+    return jsonify(examination_data), 200
+
 
 # 2. Create Examination
 @app.post('/api/examinations')
@@ -848,6 +962,34 @@ def rubric_to_dict(question):
         'exam_id': question.exam_id
     }
 
+
+# Retrieve Cached Rubric Questions
+def get_cached_rubric_questions(exam_id):
+
+    cache_key = generate_cache_key(
+        'rubrics',
+        exam_id
+    )
+
+    def load_questions():
+
+        questions = GradeXQuestion.query.filter_by(
+            exam_id=exam_id
+        ).order_by(
+            GradeXQuestion.id.asc()
+        ).all()
+
+        return [
+            rubric_to_dict(question)
+            for question in questions
+        ]
+
+    return get_or_load_cache(
+        cache_key,
+        load_questions,
+        RUBRIC_CACHE_TTL
+    )
+
 # Validate Rubric Details
 def validate_rubric(data):
     if not isinstance(data, dict):
@@ -912,31 +1054,78 @@ def check_rubric_modification(exam):
     return None
 
 # 1. View Examination Rubric
+
+# 1. View Examination Rubric
 @app.get('/api/examinations/<int:exam_id>/rubrics')
 @admin_required
 def get_rubrics(exam_id):
-    exam = db.session.get(GradeXExam,exam_id)
+
+    exam = db.session.get(
+        GradeXExam,
+        exam_id
+    )
+
     if not exam:
-        return jsonify(message='Examination not found'), 404
-    questions = GradeXQuestion.query.filter_by(exam_id=exam_id).order_by(GradeXQuestion.id.asc()).all()
-    total_marks = sum(question.marks for question in questions)
-    total_weightage = sum(question.weightage for question in questions)
-    modification_error = check_rubric_modification(exam)
+        return jsonify(
+            message='Examination not found'
+        ), 404
+
+    # Retrieve rubric questions using Redis
+    questions = get_cached_rubric_questions(
+        exam_id
+    )
+
+    total_marks = sum(
+        question['marks']
+        for question in questions
+    )
+
+    total_weightage = sum(
+        question['weightage']
+        for question in questions
+    )
+
+    # Always check modification permission
+    # using current database information
+    modification_error = check_rubric_modification(
+        exam
+    )
+
     return jsonify({
+
         'exam_id': exam.id,
+
         'exam_name': exam.exam_name,
+
         'max_marks': exam.max_marks,
+
         'total_questions': len(questions),
+
         'total_marks': total_marks,
+
         'remaining_marks':
             exam.max_marks - total_marks,
+
         'total_weightage': total_weightage,
+
         'remaining_weightage':
             100 - total_weightage,
-        'rubric_complete': (total_marks == exam.max_marks and total_weightage == 100),
-        'can_modify': modification_error is None,
-        'modification_message': modification_error,
-        'questions': [rubric_to_dict(question) for question in questions]}), 200
+
+        'rubric_complete': (
+            total_marks == exam.max_marks
+            and total_weightage == 100
+        ),
+
+        'can_modify':
+            modification_error is None,
+
+        'modification_message':
+            modification_error,
+
+        'questions': questions
+
+    }), 200
+
 
 # 2. Add Rubric Question
 @app.post('/api/examinations/<int:exam_id>/rubrics')
@@ -1424,26 +1613,60 @@ def get_assigned_examination_details(exam_id):
     return jsonify(examiner_exam_to_dict(exam, examiner_id)), 200
 
 # Get Assigned Examination Rubrics
+
 @app.get('/api/examiner/examinations/<int:exam_id>/rubrics')
 @examiner_required
 def get_examiner_examination_rubrics(exam_id):
+
     examiner_id = int(get_jwt_identity())
-    exam = get_assigned_examination(exam_id,examiner_id)
+
+    exam = get_assigned_examination(
+        exam_id,
+        examiner_id
+    )
+
     if not exam:
-        return jsonify(message='Assigned examination not found'), 404
-    # Retrieve examination rubric questions
-    questions = GradeXQuestion.query.filter_by(exam_id=exam.id).order_by(GradeXQuestion.id.asc()).all()
-    # Calculate total marks and weightage
-    total_marks, total_weightage = get_rubric_totals(exam.id)
+        return jsonify(
+            message='Assigned examination not found'
+        ), 404
+
+    questions = get_cached_rubric_questions(
+        exam.id
+    )
+
+    total_marks = sum(
+        question['marks']
+        for question in questions
+    )
+
+    total_weightage = sum(
+        question['weightage']
+        for question in questions
+    )
+
     return jsonify(
+
         exam_id=exam.id,
+
         exam_name=exam.exam_name,
+
         max_marks=exam.max_marks,
+
         total_questions=len(questions),
+
         total_marks=total_marks,
+
         total_weightage=total_weightage,
-        rubric_complete=(total_marks == exam.max_marks and total_weightage == 100),
-        questions=[rubric_to_dict(question) for question in questions]), 200
+
+        rubric_complete=(
+            total_marks == exam.max_marks
+            and total_weightage == 100
+        ),
+
+        questions=questions
+
+    ), 200
+
 
 # Examiner Slot Management Helper Functions
 def slot_to_dict(slot):
@@ -1562,36 +1785,165 @@ def check_slot_overlap(examiner_id, slot_date, slot_time, end_time, exclude_slot
         query = query.filter(GradeXSlot.id != exclude_slot_id)
     return query.first()
 
+
+# Retrieve Cached Slot Schedule
+def get_cached_slot_schedule(exam_id=None, examiner_id=None):
+
+    cache_key = generate_cache_key(
+        'slots',
+        'schedule',
+        exam_id if exam_id is not None else 'all',
+        examiner_id if examiner_id is not None else 'all'
+    )
+
+    def load_schedule():
+
+        query = GradeXSlot.query
+
+        if exam_id is not None:
+            query = query.filter_by(exam_id=exam_id)
+
+        if examiner_id is not None:
+            query = query.filter_by(examiner_id=examiner_id)
+
+        slots = query.order_by(
+            GradeXSlot.slot_date.asc(),
+            GradeXSlot.slot_time.asc(),
+            GradeXSlot.id.asc()
+        ).all()
+
+        return [
+            {
+                'id': slot.id,
+                'exam_id': slot.exam_id,
+                'examiner_id': slot.examiner_id,
+                'slot_date': slot.slot_date.isoformat(),
+                'slot_time': slot.slot_time.isoformat(),
+                'end_time': slot.end_time.isoformat(),
+                'capacity': slot.capacity
+            }
+            for slot in slots
+        ]
+
+    return get_or_load_cache(
+        cache_key,
+        load_schedule,
+        SLOT_CACHE_TTL
+    )
+
+
+# Retrieve Live Slot Records
+def get_live_slots_from_schedule(
+    schedule,
+    exam_id=None,
+    examiner_id=None
+):
+
+    slot_ids = [item['id'] for item in schedule]
+
+    if not slot_ids:
+        return []
+
+    query = GradeXSlot.query.filter(
+        GradeXSlot.id.in_(slot_ids)
+    )
+
+    if exam_id is not None:
+        query = query.filter_by(exam_id=exam_id)
+
+    if examiner_id is not None:
+        query = query.filter_by(examiner_id=examiner_id)
+
+    return query.order_by(
+        GradeXSlot.slot_date.asc(),
+        GradeXSlot.slot_time.asc(),
+        GradeXSlot.id.asc()
+    ).all()
+
+
+# Get All Examiner Slots
+
 # Get All Examiner Slots
 @app.get('/api/examiner/slots')
 @examiner_required
 def get_examiner_slots():
+
     examiner_id = int(get_jwt_identity())
-    slots = GradeXSlot.query.filter_by(examiner_id=examiner_id).order_by(GradeXSlot.slot_date.asc(),GradeXSlot.slot_time.asc()).all()
-    return jsonify([slot_to_dict(slot) for slot in slots]), 200
+
+    schedule = get_cached_slot_schedule(
+        examiner_id=examiner_id
+    )
+
+    slots = get_live_slots_from_schedule(
+        schedule,
+        examiner_id=examiner_id
+    )
+
+    return jsonify([
+        slot_to_dict(slot)
+        for slot in slots
+    ]), 200
+
+
+# Get Slots for an Assigned Examination
 
 # Get Slots for an Assigned Examination
 @app.get('/api/examiner/examinations/<int:exam_id>/slots')
 @examiner_required
 def get_examination_slots(exam_id):
+
     examiner_id = int(get_jwt_identity())
-    exam = get_assigned_examination(exam_id, examiner_id)
+
+    exam = get_assigned_examination(
+        exam_id,
+        examiner_id
+    )
+
     if not exam:
-        return jsonify(message='Assigned examination not found'), 404
-    slots = GradeXSlot.query.filter_by(
+        return jsonify(
+            message='Assigned examination not found'
+        ), 404
+
+    schedule = get_cached_slot_schedule(
         exam_id=exam_id,
-        examiner_id=examiner_id).order_by(GradeXSlot.slot_date.asc(),GradeXSlot.slot_time.asc()).all()
-    can_create_slots, permission_message = (check_slot_creation_permission(exam))
+        examiner_id=examiner_id
+    )
+
+    slots = get_live_slots_from_schedule(
+        schedule,
+        exam_id=exam_id,
+        examiner_id=examiner_id
+    )
+
+    can_create_slots, permission_message = (
+        check_slot_creation_permission(exam)
+    )
+
     return jsonify(
+
         exam_id=exam.id,
+
         exam_name=exam.exam_name,
+
         duration=exam.duration,
+
         exam_start_date=exam.exam_start_date.isoformat(),
+
         exam_end_date=exam.exam_end_date.isoformat(),
+
         can_create_slots=can_create_slots,
+
         slot_creation_message=permission_message,
+
         total_slots=len(slots),
-        slots=[slot_to_dict(slot) for slot in slots]), 200
+
+        slots=[
+            slot_to_dict(slot)
+            for slot in slots
+        ]
+
+    ), 200
+
 
 # Create Examination Slot
 @app.post('/api/examiner/examinations/<int:exam_id>/slots')
@@ -2888,70 +3240,190 @@ def get_student_examination_details(exam_id):
         'existing_booking': existing_booking_details}), 200
 
 # Retrieve Student Examination Slots
+
+# Retrieve Student Examination Slots
 @app.get('/api/student/examinations/<int:exam_id>/slots')
 @student_required
 def get_student_examination_slots(exam_id):
+
     student_id = int(get_jwt_identity())
+
     exam = get_student_visible_examination(exam_id)
+
     if not exam:
-        return jsonify(message='Examination not found or unavailable'), 404
+        return jsonify(
+            message='Examination not found or unavailable'
+        ), 404
+
     # Retrieve optional filters
-    slot_date = request.args.get('slot_date','').strip()
-    status = request.args.get('status',  '').strip()
-    valid_statuses = ['Available', 'Full', 'Expired', 'Unavailable']
+    slot_date = request.args.get(
+        'slot_date', ''
+    ).strip()
+
+    status = request.args.get(
+        'status', ''
+    ).strip()
+
+    valid_statuses = [
+        'Available',
+        'Full',
+        'Expired',
+        'Unavailable'
+    ]
+
     if status and status not in valid_statuses:
-        return jsonify(message='Invalid slot status filter'), 400
-   # Base slot query
-    query = GradeXSlot.query.filter_by(exam_id=exam.id)
-    # Filter by examination date
+        return jsonify(
+            message='Invalid slot status filter'
+        ), 400
+
+    selected_date = None
+
     if slot_date:
         try:
             selected_date = date.fromisoformat(slot_date)
+
         except (ValueError, TypeError):
-            return jsonify(message='Invalid slot date'), 400
-        query = query.filter(GradeXSlot.slot_date == selected_date)
-    # Retrieve slots
-    slots = query.order_by(GradeXSlot.slot_date, GradeXSlot.slot_time, GradeXSlot.id).all()
-    # Calculate examination eligibility once
-    exam_eligibility = check_student_exam_eligibility(exam, student_id)
-    can_book_exam, booking_status, booking_message = (exam_eligibility)
-    # Serialize slots
-    records = [student_slot_to_dict(slot, exam, student_id, exam_eligibility) for slot in slots]
-    # Calculate statistics before status filtering
+            return jsonify(
+                message='Invalid slot date'
+            ), 400
+
+    # Retrieve cached schedule
+    schedule = get_cached_slot_schedule(
+        exam_id=exam.id
+    )
+
+    # Retrieve date filter options
+    available_dates = sorted({
+        item['slot_date']
+        for item in schedule
+    })
+
+    # Retrieve current slot records
+    slots = get_live_slots_from_schedule(
+        schedule,
+        exam_id=exam.id
+    )
+
+    # Apply date filter using current records
+    if selected_date is not None:
+
+        slots = [
+            slot for slot in slots
+            if slot.slot_date == selected_date
+        ]
+
+    # Always calculate current booking eligibility
+    exam_eligibility = check_student_exam_eligibility(
+        exam,
+        student_id
+    )
+
+    can_book_exam, booking_status, booking_message = (
+        exam_eligibility
+    )
+
+    # Serialize using current database information
+    records = [
+        student_slot_to_dict(
+            slot,
+            exam,
+            student_id,
+            exam_eligibility
+        )
+        for slot in slots
+    ]
+
+    # Calculate current slot statistics
     total_slots = len(records)
-    available_slots = sum(1 for slot in records if slot['status'] == 'Available')
-    bookable_slots = sum(1 for slot in records if slot['can_book'])
-    full_slots = sum(1 for slot in records if slot['status'] == 'Full')
-    expired_slots = sum(1 for slot in records if slot['status'] == 'Expired')
-    unavailable_slots = sum(1 for slot in records if slot['status'] == 'Unavailable')
-    total_available_seats = sum(slot['available_seats'] for slot in records if slot['status'] == 'Available')
-    # Apply dynamically calculated status filter
+
+    available_slots = sum(
+        1 for slot in records
+        if slot['status'] == 'Available'
+    )
+
+    bookable_slots = sum(
+        1 for slot in records
+        if slot['can_book']
+    )
+
+    full_slots = sum(
+        1 for slot in records
+        if slot['status'] == 'Full'
+    )
+
+    expired_slots = sum(
+        1 for slot in records
+        if slot['status'] == 'Expired'
+    )
+
+    unavailable_slots = sum(
+        1 for slot in records
+        if slot['status'] == 'Unavailable'
+    )
+
+    total_available_seats = sum(
+        slot['available_seats']
+        for slot in records
+        if slot['status'] == 'Available'
+    )
+
+    # Apply dynamic status filter
     if status:
-        records = [slot for slot in records if slot['status'] == status]
-    # Retrieve available date filter options
-    slot_dates = (db.session.query(GradeXSlot.slot_date).filter(GradeXSlot.exam_id == exam.id).distinct().order_by(GradeXSlot.slot_date).all())
-    available_dates = [value.isoformat() for (value,) in slot_dates]
+
+        records = [
+            slot for slot in records
+            if slot['status'] == status
+        ]
+
     return jsonify({
+
         'exam_id': exam.id,
+
         'exam_name': exam.exam_name,
+
         'duration': exam.duration,
-        'exam_start_date': exam.exam_start_date.isoformat(),
-        'exam_end_date': exam.exam_end_date.isoformat(),
-        'booking_start_time': (exam.booking_start_time.isoformat()),
-        'booking_end_time': (exam.booking_end_time.isoformat()),
+
+        'exam_start_date':
+            exam.exam_start_date.isoformat(),
+
+        'exam_end_date':
+            exam.exam_end_date.isoformat(),
+
+        'booking_start_time':
+            exam.booking_start_time.isoformat(),
+
+        'booking_end_time':
+            exam.booking_end_time.isoformat(),
+
         'can_book_exam': can_book_exam,
+
         'booking_status': booking_status,
+
         'booking_message': booking_message,
+
         'total_slots': total_slots,
+
         'available_slots': available_slots,
+
         'bookable_slots': bookable_slots,
+
         'full_slots': full_slots,
+
         'expired_slots': expired_slots,
+
         'unavailable_slots': unavailable_slots,
-        'total_available_seats': total_available_seats,
+
+        'total_available_seats':
+            total_available_seats,
+
         'available_dates': available_dates,
+
         'matching_slots': len(records),
-        'slots': records}), 200
+
+        'slots': records
+
+    }), 200
+
 
 # Student Booking Management
 # Start SQLite Write Transaction
