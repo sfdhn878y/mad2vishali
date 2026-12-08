@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from flask_jwt_extended import (JWTManager,create_access_token,jwt_required,get_jwt_identity,get_jwt)
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
+import hmac
 from urllib.parse import urlparse
 from cache_config import (generate_cache_key, get_cached_data, set_cached_data, invalidate_cache, COURSE_CACHE_TTL, EXAM_CACHE_TTL, SLOT_CACHE_TTL, RUBRIC_CACHE_TTL)
 
@@ -8751,6 +8752,189 @@ def get_admin_monthly_reports():
 
             'pending_evaluations': sum(month['pending_evaluations'] for month in monthly_reports)}}), 200
 
+
+# ==========================================================
+# INTERNAL BACKGROUND SERVICE AUTHENTICATION
+# ==========================================================
+
+def internal_service_required(function):
+
+    @wraps(function)
+    def wrapper(*args, **kwargs):
+
+        expected_key = os.environ.get(
+            'GRADEX_INTERNAL_API_KEY', ''
+        )
+
+        supplied_key = request.headers.get(
+            'X-Internal-API-Key', ''
+        )
+
+        # Reject requests if the server key is not configured
+        if not expected_key:
+            return jsonify({
+                'message': 'Internal service is not configured.'
+            }), 503
+
+        # Verify internal authentication token
+        if not supplied_key or not hmac.compare_digest(
+            expected_key.encode('utf-8'),
+            supplied_key.encode('utf-8')
+        ):
+            return jsonify({
+                'message': 'Unauthorized internal service request.'
+            }), 401
+
+        response = app.make_response(
+            function(*args, **kwargs)
+        )
+
+        response.headers['Cache-Control'] = 'no-store'
+
+        return response
+
+    return wrapper
+
+
+# ==========================================================
+# INTERNAL SERVICE HEALTH CHECK
+# ==========================================================
+
+@app.get('/api/internal/health')
+@internal_service_required
+def internal_service_health():
+
+    return jsonify({
+        'message': 'Internal service authentication successful.',
+        'status': 'healthy',
+        'service': 'GradeX'
+    }), 200
+
+
+# ==========================================================
+# RETRIEVE UPCOMING EXAMINATION REMINDERS
+# ==========================================================
+
+@app.get('/api/internal/reminders/upcoming')
+@internal_service_required
+def get_upcoming_exam_reminders():
+
+    now = student_current_ist()
+    today = now.date()
+
+    # Retrieve confirmed bookings scheduled for today
+    bookings = (
+        GradeXBooking.query
+        .join(
+            GradeXSlot,
+            GradeXBooking.slot_id == GradeXSlot.id
+        )
+        .join(
+            GradeXExam,
+            GradeXSlot.exam_id == GradeXExam.id
+        )
+        .filter(
+            GradeXBooking.status == 'Booked',
+            GradeXSlot.slot_date == today,
+            GradeXExam.status == 'Active',
+            GradeXExam.results_published.is_(False)
+        )
+        .order_by(
+            GradeXSlot.slot_time.asc(),
+            GradeXBooking.id.asc()
+        )
+        .all()
+    )
+
+    reminders = []
+
+    for booking in bookings:
+
+        slot = db.session.get(
+            GradeXSlot, booking.slot_id
+        )
+
+        if not slot:
+            continue
+
+        # Exclude examinations that have already started
+        slot_start = datetime.combine(
+            slot.slot_date,
+            slot.slot_time
+        )
+
+        if slot_start <= now:
+            continue
+
+        exam = db.session.get(
+            GradeXExam, slot.exam_id
+        )
+
+        student = db.session.get(
+            GradeXUser, booking.user_id
+        )
+
+        if not exam or not student:
+            continue
+
+        # Verify student account
+        if (
+            student.role != 'student'
+            or student.is_blocked
+            or not student.email
+        ):
+            continue
+
+        course = db.session.get(
+            GradeXCourse, exam.course_id
+        )
+
+        # Respect administrative examiner reassignment
+        examiner_id = (
+            booking.assigned_examiner_id
+            if booking.assigned_examiner_id is not None
+            else slot.examiner_id
+        )
+
+        examiner = db.session.get(
+            GradeXUser, examiner_id
+        )
+
+        if (
+            not examiner
+            or examiner.role != 'examiner'
+            or examiner.is_blocked
+        ):
+            continue
+
+        reminders.append({
+            'booking_id': booking.id,
+            'student_id': student.id,
+            'student_name': student.name,
+            'student_email': student.email,
+            'exam_id': exam.id,
+            'exam_name': exam.exam_name,
+            'exam_type': exam.exam_type,
+            'course_name': (
+                course.course_name if course else ''
+            ),
+            'slot_id': slot.id,
+            'exam_date': slot.slot_date.isoformat(),
+            'start_time': slot.slot_time.strftime('%H:%M'),
+            'end_time': slot.end_time.strftime('%H:%M'),
+            'examiner_id': examiner.id,
+            'examiner_name': examiner.name,
+            'meeting_link': slot.meeting_link or '',
+            'instructions': exam.exam_description or '',
+            'booking_status': booking.status
+        })
+
+    return jsonify({
+        'date': today.isoformat(),
+        'timezone': 'Asia/Kolkata',
+        'total_reminders': len(reminders),
+        'reminders': reminders
+    }), 200
 
 # Database and Admin Initialization
 if __name__ == '__main__':
