@@ -8936,6 +8936,171 @@ def get_upcoming_exam_reminders():
         'reminders': reminders
     }), 200
 
+
+# ==========================================================
+# INTERNAL API - MONTHLY ACTIVITY REPORT
+# ==========================================================
+
+@app.route('/api/internal/reports/monthly', methods=['GET'])
+@internal_service_required
+def get_internal_monthly_report():
+
+    today = student_current_ist().date()
+
+    # Default to the previous calendar month
+    previous_month = today.replace(day=1) - timedelta(days=1)
+
+    year = request.args.get(
+        'year', previous_month.year, type=int
+    )
+
+    month = request.args.get(
+        'month', previous_month.month, type=int
+    )
+
+    # Validate report period
+    if not 1900 <= year <= 9998 or not 1 <= month <= 12:
+        return jsonify({
+            'message': 'Invalid report period.'
+        }), 400
+
+    start_date = date(year, month, 1)
+
+    if start_date > today:
+        return jsonify({
+            'message': 'Future reports are not available.'
+        }), 400
+
+    if month == 12:
+        end_date = date(year + 1, 1, 1)
+    else:
+        end_date = date(year, month + 1, 1)
+
+    # Retrieve the administrator
+    admin = GradeXUser.query.filter_by(
+        role='admin',
+        is_blocked=False
+    ).first()
+
+    if not admin:
+        return jsonify({
+            'message': 'Active administrator not found.'
+        }), 404
+
+    # Retrieve bookings scheduled during the selected month
+    records = db.session.query(
+        GradeXBooking,
+        GradeXSlot
+    ).join(
+        GradeXSlot,
+        GradeXBooking.slot_id == GradeXSlot.id
+    ).filter(
+        GradeXSlot.slot_date >= start_date,
+        GradeXSlot.slot_date < end_date
+    ).all()
+
+    conducted_exam_ids = set()
+    evaluated_student_ids = set()
+    examiner_activity = {}
+
+    completed_bookings = 0
+    cancelled_bookings = 0
+    active_bookings = 0
+    evaluated_bookings = 0
+    pending_evaluations = 0
+
+    for booking, slot in records:
+
+        if booking.status == 'Cancelled':
+            cancelled_bookings += 1
+            continue
+
+        if booking.status == 'Booked':
+            active_bookings += 1
+            continue
+
+        if booking.status != 'Completed':
+            continue
+
+        completed_bookings += 1
+        conducted_exam_ids.add(slot.exam_id)
+
+        # Reuse existing evaluation validation
+        evaluation = get_valid_result_evaluation(booking)
+
+        if not evaluation:
+            pending_evaluations += 1
+            continue
+
+        evaluated_bookings += 1
+        evaluated_student_ids.add(booking.user_id)
+
+        examiner_id = evaluation.examiner_id
+
+        examiner_activity[examiner_id] = (
+            examiner_activity.get(examiner_id, 0) + 1
+        )
+
+    # Rank examiners by completed evaluations
+    active_examiners = []
+
+    for examiner_id, count in sorted(
+        examiner_activity.items(),
+        key=lambda item: (-item[1], item[0])
+    ):
+
+        examiner = db.session.get(
+            GradeXUser, examiner_id
+        )
+
+        active_examiners.append({
+            'examiner_id': examiner_id,
+            'examiner_name': (
+                examiner.name if examiner else 'Unknown'
+            ),
+            'evaluated_bookings': count
+        })
+
+    return jsonify({
+
+        'year': year,
+        'month': month,
+        'month_name': start_date.strftime('%B'),
+
+        'period_start': start_date.isoformat(),
+        'period_end': (
+            end_date - timedelta(days=1)
+        ).isoformat(),
+
+        'generated_at': (
+            student_current_ist().isoformat()
+        ),
+
+        'timezone': 'Asia/Kolkata',
+
+        'admin_name': admin.name,
+        'admin_email': admin.email,
+
+        'total_bookings': len(records),
+
+        'conducted_examinations': len(
+            conducted_exam_ids
+        ),
+
+        'evaluated_students': len(
+            evaluated_student_ids
+        ),
+
+        'completed_bookings': completed_bookings,
+        'cancelled_bookings': cancelled_bookings,
+        'active_bookings': active_bookings,
+        'evaluated_bookings': evaluated_bookings,
+        'pending_evaluations': pending_evaluations,
+
+        'most_active_examiners': active_examiners[:5]
+
+    }), 200
+
 # Database and Admin Initialization
 if __name__ == '__main__':
     with app.app_context():

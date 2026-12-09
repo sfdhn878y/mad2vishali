@@ -1,7 +1,7 @@
 import os
 import json
 import urllib.request
-
+from monthly_report import build_monthly_report_email
 from celery_config import celery_app
 from email_service import send_email
 
@@ -298,4 +298,103 @@ def send_daily_reminders():
         "tracking_error_count": tracking_error_count,
         "failures": failures,
         "tracking_errors": tracking_errors
+    }
+
+# ==========================================================
+# MONTHLY ACTIVITY REPORT TASK
+# ==========================================================
+
+@celery_app.task(name='gradex.send_monthly_report')
+def send_monthly_report(year=None, month=None):
+
+    endpoint = '/api/internal/reports/monthly'
+
+    # Allow manual report generation for a selected month
+    if year is not None or month is not None:
+
+        if year is None or month is None:
+            raise ValueError(
+                'Both year and month must be provided.'
+            )
+
+        year = int(year)
+        month = int(month)
+
+        if not 1900 <= year <= 9998 or not 1 <= month <= 12:
+            raise ValueError('Invalid report period.')
+
+        endpoint += f'?year={year}&month={month}'
+
+    # Retrieve monthly statistics
+    report = fetch_internal_api(endpoint)
+
+    # Generate email content
+    subject, body, html_body = (
+        build_monthly_report_email(report)
+    )
+
+    # Safe testing mode
+    test_mode = (
+        os.environ.get(
+            'GRADEX_REPORT_TEST_MODE', 'true'
+        ).lower() != 'false'
+    )
+
+    if test_mode:
+
+        recipient = os.environ.get(
+            'SMTP_EMAIL', ''
+        ).strip()
+
+        subject = f'[TEST] {subject}'
+
+    else:       
+
+        recipient = os.environ.get('GRADEX_ADMIN_REPORT_EMAIL', report['admin_email']).strip()
+
+        if recipient.lower().endswith('@example.com'):
+            raise RuntimeError(
+                'Configure a real administrator email address.'
+            )
+
+    if not recipient:
+        raise RuntimeError(
+            'Report recipient email is not configured.'
+        )
+
+    # Send the monthly report
+    send_email(
+        recipient=recipient,
+        subject=subject,
+        body=body,
+        html_body=html_body
+    )
+
+    return {
+
+        'message': 'Monthly activity report sent successfully.',
+
+        'year': report['year'],
+        'month': report['month'],
+        'month_name': report['month_name'],
+
+        'test_mode': test_mode,
+        'emails_sent': 1,
+
+        'conducted_examinations': (
+            report['conducted_examinations']
+        ),
+
+        'evaluated_students': (
+            report['evaluated_students']
+        ),
+
+        'completed_bookings': (
+            report['completed_bookings']
+        ),
+
+        'pending_evaluations': (
+            report['pending_evaluations']
+        )
+
     }
