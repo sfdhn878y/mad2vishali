@@ -13,7 +13,8 @@ import os
 import hmac
 from urllib.parse import urlparse
 from cache_config import (generate_cache_key, get_cached_data, set_cached_data, invalidate_cache, COURSE_CACHE_TTL, EXAM_CACHE_TTL, SLOT_CACHE_TTL, RUBRIC_CACHE_TTL)
-
+from celery_config import celery_app
+from flask import send_from_directory
 
 # Flask application
 app = Flask(__name__)
@@ -9100,6 +9101,686 @@ def get_internal_monthly_report():
         'most_active_examiners': active_examiners[:5]
 
     }), 200
+
+# ==========================================================
+# STUDENT ASYNCHRONOUS CSV EXPORT
+# ==========================================================
+
+# Convert Export Job into Dictionary
+
+def export_job_to_dict(job):
+
+    return {
+
+        'id': job.id,
+
+        'status': job.status,
+
+        'file_name': job.file_name,
+
+        'message': job.message,
+
+        'created_at': (
+            job.created_at.isoformat()
+            if job.created_at else None
+        ),
+
+        'download_available': (
+            job.status == 'completed'
+            and bool(job.file_name)
+        )
+
+    }
+
+
+# REQUEST STUDENT CSV EXPORT
+
+@app.route('/api/student/exports', methods=['POST'])
+@student_required
+def request_student_export():
+
+    student_id = int(get_jwt_identity())
+
+    # Prevent simultaneous export requests
+
+    try:
+
+        db.session.rollback()
+
+        db.session.execute(
+            text('BEGIN IMMEDIATE')
+        )
+
+        existing_job = GradeXExportJob.query.filter(
+
+            GradeXExportJob.user_id == student_id,
+
+            GradeXExportJob.status.in_(
+                ['pending', 'processing']
+            )
+
+        ).first()
+
+        if existing_job:
+
+            response = export_job_to_dict(existing_job)
+
+            db.session.rollback()
+
+            return jsonify({
+
+                'message': (
+                    'An export request is already in progress.'
+                ),
+
+                'export_job': response
+
+            }), 409
+
+        # Verify examination history exists
+
+        history_exists = (
+            get_student_history_query(student_id)
+            .first()
+        )
+
+        if not history_exists:
+
+            db.session.rollback()
+
+            return jsonify({
+
+                'message': (
+                    'No examination history is available '
+                    'for export.'
+                )
+
+            }), 400
+
+        # Create export job
+
+        job = GradeXExportJob(
+
+            user_id=student_id,
+
+            status='pending',
+
+            file_name='',
+
+            message='Export request has been queued.'
+
+        )
+
+        db.session.add(job)
+
+        db.session.commit()
+
+        job_id = job.id
+
+    except Exception:
+
+        db.session.rollback()
+
+        app.logger.exception(
+            'Unable to create export job.'
+        )
+
+        return jsonify({
+
+            'message': 'Unable to create export request.'
+
+        }), 500
+
+    # Send task to Celery
+
+    try:
+
+        celery_app.send_task(
+
+            'gradex.generate_student_csv',
+
+            args=[job_id]
+
+        )
+
+    except Exception:
+
+        db.session.rollback()
+
+        job = db.session.get(
+            GradeXExportJob,
+            job_id
+        )
+
+        if job and job.status == 'pending':
+
+            job.status = 'failed'
+
+            job.message = (
+                'Unable to queue export. Please try again.'
+            )
+
+            db.session.commit()
+
+        app.logger.exception(
+            'Unable to queue CSV export.'
+        )
+
+        return jsonify({
+
+            'message': (
+                'Export service is temporarily unavailable.'
+            )
+
+        }), 503
+
+    db.session.refresh(job)
+
+    return jsonify({
+
+        'message': (
+            'Export requested successfully. '
+            'You will be notified when it is ready.'
+        ),
+
+        'export_job': export_job_to_dict(job)
+
+    }), 202
+
+
+# ==========================================================
+# INTERNAL CSV EXPORT MANAGEMENT
+# ==========================================================
+
+@app.route(
+    '/api/internal/exports/<int:job_id>/data',
+    methods=['POST']
+)
+@internal_service_required
+def get_internal_export_data(job_id):
+
+    db.session.execute(text('BEGIN IMMEDIATE'))
+
+    job = db.session.get(GradeXExportJob, job_id)
+
+    if not job:
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Export job not found.'
+        }), 404
+
+    if job.status != 'pending':
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Export job is not pending.'
+        }), 409
+
+    student = db.session.get(
+        GradeXUser,
+        job.user_id
+    )
+
+    if (
+        not student
+        or student.role != 'student'
+        or student.is_blocked
+    ):
+
+        job.status = 'failed'
+
+        job.message = (
+            'Student account is unavailable.'
+        )
+
+        db.session.commit()
+
+        return jsonify({
+            'message': 'Student account is unavailable.'
+        }), 403
+
+    # Retrieve student examination history
+
+    bookings = (
+        get_student_history_query(student.id)
+        .order_by(
+            GradeXSlot.slot_date.desc(),
+            GradeXSlot.slot_time.desc()
+        )
+        .all()
+    )
+
+    records = []
+
+    for booking in bookings:
+
+        history = student_history_to_dict(booking)
+
+        records.append({
+
+            'student_id': student.id,
+
+            'exam_name': history['exam_name'],
+
+            'course_name': history['course_name'],
+
+            'exam_date': history['slot_date'],
+
+            'examiner_name': history['examiner_name'],
+
+            'marks': (
+                history['total_marks']
+                if history['result_available']
+                else None
+            ),
+
+            'status': history['booking_status']
+
+        })
+
+    job.status = 'processing'
+
+    job.message = 'CSV export is being generated.'
+
+    db.session.commit()
+
+    return jsonify({
+
+        'job_id': job.id,
+
+        'student_id': student.id,
+
+        'total_records': len(records),
+
+        'records': records
+
+    }), 200
+
+
+# MARK EXPORT AS COMPLETED
+
+@app.route(
+    '/api/internal/exports/<int:job_id>/complete',
+    methods=['POST']
+)
+@internal_service_required
+def complete_internal_export(job_id):
+
+    db.session.execute(text('BEGIN IMMEDIATE'))
+
+    job = db.session.get(GradeXExportJob, job_id)
+
+    if not job:
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Export job not found.'
+        }), 404
+
+    # Prevent duplicate completion notifications
+
+    if job.status == 'completed':
+
+        response = export_job_to_dict(job)
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Export already completed.',
+            'export_job': response
+        }), 200
+
+    if job.status != 'processing':
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Export job is not processing.'
+        }), 409
+
+    # Generate expected filename on the server
+
+    file_name = (
+        f'student_{job.user_id}_export_{job.id}.csv'
+    )
+
+    export_directory = os.path.join(
+        app.root_path,
+        'exports'
+    )
+
+    file_path = os.path.join(
+        export_directory,
+        file_name
+    )
+
+    if not os.path.isfile(file_path):
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Generated CSV file not found.'
+        }), 404
+
+    # Update export job
+
+    job.status = 'completed'
+
+    job.file_name = file_name
+
+    job.message = (
+        'Examination history exported successfully.'
+    )
+
+    # Create student notification
+
+    notification = GradeXAlert(
+
+        user_id=job.user_id,
+
+        message=(
+            'Your examination history CSV export '
+            'is ready. Visit Examination History '
+            'to download the file.'
+        ),
+
+        is_read=False
+
+    )
+
+    db.session.add(notification)
+
+    db.session.commit()
+
+    return jsonify({
+
+        'message': 'CSV export completed successfully.',
+
+        'export_job': export_job_to_dict(job)
+
+    }), 200
+
+
+# MARK EXPORT AS FAILED
+
+@app.route(
+    '/api/internal/exports/<int:job_id>/fail',
+    methods=['POST']
+)
+@internal_service_required
+def fail_internal_export(job_id):
+
+    db.session.execute(text('BEGIN IMMEDIATE'))
+
+    job = db.session.get(GradeXExportJob, job_id)
+
+    if not job:
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Export job not found.'
+        }), 404
+
+    if job.status not in ['pending', 'processing']:
+
+        db.session.rollback()
+
+        return jsonify({
+            'message': 'Export job is already finalized.'
+        }), 409
+
+    job.status = 'failed'
+
+    job.file_name = ''
+
+    job.message = (
+        'Unable to generate CSV export. '
+        'Please try again.'
+    )
+
+    notification = GradeXAlert(
+
+        user_id=job.user_id,
+
+        message=(
+            'Your examination history export failed. '
+            'Please request a new export.'
+        ),
+
+        is_read=False
+
+    )
+
+    db.session.add(notification)
+
+    db.session.commit()
+
+    return jsonify({
+
+        'message': 'Export failure recorded.',
+
+        'export_job': export_job_to_dict(job)
+
+    }), 200
+
+# ==========================================================
+# STUDENT CSV EXPORT STATUS AND DOWNLOAD
+# ==========================================================
+
+# GET ALL STUDENT EXPORT JOBS
+
+@app.route('/api/student/exports', methods=['GET'])
+@student_required
+def get_student_exports():
+
+    student_id = int(get_jwt_identity())
+
+    jobs = (
+
+        GradeXExportJob.query
+
+        .filter_by(user_id=student_id)
+
+        .order_by(
+            GradeXExportJob.created_at.desc(),
+            GradeXExportJob.id.desc()
+        )
+
+        .all()
+
+    )
+
+    return jsonify({
+
+        'total_exports': len(jobs),
+
+        'pending_exports': sum(
+            job.status == 'pending'
+            for job in jobs
+        ),
+
+        'processing_exports': sum(
+            job.status == 'processing'
+            for job in jobs
+        ),
+
+        'completed_exports': sum(
+            job.status == 'completed'
+            for job in jobs
+        ),
+
+        'failed_exports': sum(
+            job.status == 'failed'
+            for job in jobs
+        ),
+
+        'exports': [
+
+            export_job_to_dict(job)
+
+            for job in jobs
+
+        ]
+
+    }), 200
+
+
+# GET INDIVIDUAL EXPORT JOB STATUS
+
+@app.route(
+    '/api/student/exports/<int:job_id>',
+    methods=['GET']
+)
+@student_required
+def get_student_export_status(job_id):
+
+    student_id = int(get_jwt_identity())
+
+    job = GradeXExportJob.query.filter_by(
+
+        id=job_id,
+
+        user_id=student_id
+
+    ).first()
+
+    if not job:
+
+        return jsonify({
+
+            'message': 'Export job not found.'
+
+        }), 404
+
+    return jsonify({
+
+        'export_job': export_job_to_dict(job)
+
+    }), 200
+
+
+# DOWNLOAD STUDENT CSV FILE
+
+@app.route(
+    '/api/student/exports/<int:job_id>/download',
+    methods=['GET']
+)
+@student_required
+def download_student_export(job_id):
+
+    student_id = int(get_jwt_identity())
+
+    # Verify export ownership
+
+    job = GradeXExportJob.query.filter_by(
+
+        id=job_id,
+
+        user_id=student_id
+
+    ).first()
+
+    if not job:
+
+        return jsonify({
+
+            'message': 'Export job not found.'
+
+        }), 404
+
+    # Verify export completion
+
+    if job.status != 'completed':
+
+        return jsonify({
+
+            'message': 'CSV export is not ready.'
+
+        }), 409
+
+    # Verify expected filename
+
+    expected_file_name = (
+
+        f'student_{student_id}_export_{job.id}.csv'
+
+    )
+
+    if job.file_name != expected_file_name:
+
+        return jsonify({
+
+            'message': 'Invalid export file.'
+
+        }), 404
+
+    # Locate generated CSV
+
+    export_directory = os.path.join(
+
+        app.root_path,
+
+        'exports'
+
+    )
+
+    file_path = os.path.join(
+
+        export_directory,
+
+        expected_file_name
+
+    )
+
+    if (
+
+        not os.path.isfile(file_path)
+
+        or os.path.islink(file_path)
+
+    ):
+
+        return jsonify({
+
+            'message': (
+                'Export file is unavailable. '
+                'Please request a new export.'
+            )
+
+        }), 404
+
+    # Send CSV as downloadable attachment
+
+    response = send_from_directory(
+
+        export_directory,
+
+        expected_file_name,
+
+        as_attachment=True,
+
+        download_name=(
+            f'examination_history_{job.id}.csv'
+        ),
+
+        mimetype='text/csv'
+
+    )
+
+    response.headers['Cache-Control'] = (
+        'private, no-store'
+    )
+
+    response.headers['X-Content-Type-Options'] = (
+        'nosniff'
+    )
+
+    return response
 
 # Database and Admin Initialization
 if __name__ == '__main__':

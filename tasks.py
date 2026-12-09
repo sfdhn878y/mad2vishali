@@ -4,6 +4,8 @@ import urllib.request
 from monthly_report import build_monthly_report_email
 from celery_config import celery_app
 from email_service import send_email
+from csv_service import generate_student_csv
+from urllib.error import HTTPError
 
 from reminder_service import (
     check_reminder_redis,
@@ -398,3 +400,139 @@ def send_monthly_report(year=None, month=None):
         )
 
     }
+# ==========================================================
+# INTERNAL POST REQUEST HELPER
+# ==========================================================
+
+def post_internal_api(endpoint):
+
+    base_url = os.environ.get(
+        'GRADEX_INTERNAL_API_URL', ''
+    ).rstrip('/')
+
+    api_key = os.environ.get(
+        'GRADEX_INTERNAL_API_KEY', ''
+    )
+
+    if not base_url or not api_key:
+
+        raise RuntimeError(
+            'Internal API configuration is missing.'
+        )
+
+    request = urllib.request.Request(
+
+        base_url + endpoint,
+
+        data=b'{}',
+
+        headers={
+
+            'X-Internal-API-Key': api_key,
+
+            'Accept': 'application/json',
+
+            'Content-Type': 'application/json'
+
+        },
+
+        method='POST'
+
+    )
+
+    with urllib.request.urlopen(
+        request,
+        timeout=30
+    ) as response:
+
+        return json.load(response)
+# ==========================================================
+# STUDENT CSV EXPORT BACKGROUND TASK
+# ==========================================================
+
+@celery_app.task(name='gradex.generate_student_csv')
+def generate_student_csv_task(job_id):
+
+    if type(job_id) is not int or job_id <= 0:
+
+        raise ValueError('Invalid export job ID.')
+
+    processing_started = False
+
+    try:
+
+        # Step 1: Retrieve student examination history
+
+        data = post_internal_api(
+
+            f'/api/internal/exports/{job_id}/data'
+
+        )
+
+        processing_started = True
+
+        student_id = data['student_id']
+
+        records = data['records']
+
+        # Step 2: Generate CSV file
+
+        result = generate_student_csv(
+
+            job_id=job_id,
+
+            student_id=student_id,
+
+            records=records
+
+        )
+
+        # Step 3: Mark export as completed
+
+        post_internal_api(
+
+            f'/api/internal/exports/{job_id}/complete'
+
+        )
+
+        # Step 4: Return task result
+
+        return {
+
+            'message': (
+                'Student CSV export completed successfully.'
+            ),
+
+            'job_id': job_id,
+
+            'student_id': student_id,
+
+            'file_name': result['file_name'],
+
+            'total_records': result['total_records'],
+
+            'status': 'completed'
+
+        }
+
+    except Exception:
+
+        # Record failure only if this task claimed the job
+
+        if processing_started:
+
+            try:
+
+                post_internal_api(
+
+                    f'/api/internal/exports/{job_id}/fail'
+
+                )
+
+            except Exception:
+
+                # Preserve the original task exception
+
+                pass
+
+        raise
