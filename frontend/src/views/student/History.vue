@@ -41,10 +41,10 @@
 
                         <button
                             class="btn btn-gradex"
-                            :disabled="loading || loadFailed"
+                            :disabled="loading || loadFailed || exportLoading || exportRequesting || !exportsLoaded || hasActiveExport || !statistics.total_records"
                             @click="requestExport"
                         >
-                            Export CSV
+                            {{ exportRequesting ? 'Requesting...' : hasActiveExport ? 'Export in progress...' : 'Export CSV' }}
                         </button>
 
                     </div>
@@ -76,6 +76,37 @@
                         @click="infoMessage = ''"
                     ></button>
 
+                </div>
+
+                <!-- CSV Export History -->
+                <div class="card gradex-card p-4 mb-4">
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h5 class="mb-0">CSV Export History</h5>
+                        <button class="btn btn-outline-primary btn-sm"
+                            :disabled="exportLoading || exportRequesting"
+                            @click="loadExports">Refresh Exports</button>
+                    </div>
+                    <p class="small text-muted">Exports include all examination history, regardless of filters. Unpublished marks are excluded.</p>
+                    <div v-if="exportError" class="alert alert-danger">{{ exportError }}</div>
+                    <p v-if="exportLoading && !exportsLoaded" class="text-muted">Loading exports...</p>
+                    <p v-else-if="exportsLoaded && !exportJobs.length" class="text-muted mb-0">No exports requested yet.</p>
+                    <div v-if="exportJobs.length" class="table-responsive">
+                        <table class="table table-bordered gradex-table align-middle mb-0">
+                            <thead><tr><th>Export ID</th><th>Requested (IST)</th><th>Status</th><th>Message</th><th>Action</th></tr></thead>
+                            <tbody>
+                                <tr v-for="job in exportJobs" :key="job.id">
+                                    <td>#{{ job.id }}</td>
+                                    <td>{{ formatUtcDateTime(job.created_at) }}</td>
+                                    <td><span class="badge text-capitalize" :class="exportStatusClass(job.status)">{{ job.status }}</span></td>
+                                    <td>{{ job.message }}</td>
+                                    <td><button v-if="job.download_available" class="btn btn-gradex btn-sm"
+                                        :disabled="downloadingExportId !== null" @click="downloadExport(job.id)">
+                                        {{ downloadingExportId === job.id ? 'Downloading...' : 'Download' }}
+                                    </button><span v-else class="text-muted">-</span></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
 
                 <!-- Loading State -->
@@ -1186,11 +1217,7 @@
 
                 <!-- Footer -->
 
-                <p class="text-muted text-center small mt-4">
-
-                    © 2026 GradeX | Examination Management Portal
-
-                </p>
+                
 
             </main>
 
@@ -1222,6 +1249,15 @@ export default {
     data() {
 
         return {
+
+            // CSV Export State
+            exportJobs: [],
+            exportsLoaded: false,
+            exportLoading: false,
+            exportRequesting: false,
+            exportError: '',
+            exportTimer: null,
+            downloadingExportId: null,
 
             // History Information
 
@@ -1313,6 +1349,12 @@ export default {
     },
 
     computed: {
+
+        hasActiveExport() {
+            return this.exportJobs.some(job =>
+                ['pending', 'processing'].includes(job.status)
+            )
+        },
 
         // ==================================================
         // History Statistics Cards
@@ -1686,7 +1728,7 @@ export default {
 
     async mounted() {
 
-        await this.loadPage()
+        await Promise.all([this.loadPage(), this.loadExports()])
 
         const bookingId = this.$route.query.booking_id
 
@@ -1737,6 +1779,7 @@ export default {
     beforeUnmount() {
 
         this.componentActive = false
+        clearTimeout(this.exportTimer)
 
         this.pageRequestId++
 
@@ -2192,27 +2235,86 @@ export default {
 
 
         // ==================================================
-        // CSV Export Placeholder
+        // CSV Export
         // ==================================================
 
-        requestExport() {
-
-            this.infoMessage =
-
-                'CSV export will be available after the ' +
-
-                'background export service is configured.'
-
-            window.scrollTo({
-
-                top: 0,
-
-                behavior: 'smooth'
-
-            })
-
+        async loadExports() {
+            if (!this.componentActive || this.exportLoading) return
+            clearTimeout(this.exportTimer)
+            this.exportLoading = true
+            this.exportError = ''
+            try {
+                const response = await api.get('/student/exports')
+                if (!this.componentActive) return
+                this.exportJobs = response.data.exports || []
+                this.exportsLoaded = true
+            } catch (error) {
+                if (!this.componentActive) return
+                if (!this.handleAuthError(error)) {
+                    this.exportError = error.response?.data?.message || 'Unable to load CSV exports. Please refresh.'
+                }
+            } finally {
+                if (this.componentActive) {
+                    this.exportLoading = false
+                    if (this.hasActiveExport) {
+                        this.exportTimer = setTimeout(() => this.loadExports(), 3000)
+                    }
+                }
+            }
         },
 
+        async requestExport() {
+            if (this.exportRequesting || this.hasActiveExport || this.exportLoading) return
+            this.exportRequesting = true
+            this.exportError = ''
+            this.infoMessage = ''
+            try {
+                const response = await api.post('/student/exports', {})
+                if (!this.componentActive) return
+                this.infoMessage = response.data.message || 'CSV export requested.'
+                const job = response.data.export_job
+                if (job) this.exportJobs = [job, ...this.exportJobs.filter(item => item.id !== job.id)]
+            } catch (error) {
+                if (!this.componentActive) return
+                if (!this.handleAuthError(error)) {
+                    this.infoMessage = error.response?.data?.message || 'Unable to request CSV export.'
+                }
+            } finally {
+                if (this.componentActive) {
+                    this.exportRequesting = false
+                    await this.loadExports()
+                }
+            }
+        },
+
+        async downloadExport(jobId) {
+            if (this.downloadingExportId !== null) return
+            this.downloadingExportId = jobId
+            this.exportError = ''
+            try {
+                const response = await api.get(`/student/exports/${jobId}/download`, { responseType: 'blob' })
+                if (!this.componentActive) return
+                const url = URL.createObjectURL(response.data)
+                const link = document.createElement('a')
+                link.href = url
+                link.download = `examination_history_${jobId}.csv`
+                document.body.appendChild(link)
+                link.click()
+                link.remove()
+                setTimeout(() => URL.revokeObjectURL(url), 1000)
+            } catch (error) {
+                if (!this.componentActive) return
+                if (!this.handleAuthError(error)) {
+                    this.exportError = 'Unable to download CSV. Please refresh exports and try again.'
+                }
+            } finally {
+                if (this.componentActive) this.downloadingExportId = null
+            }
+        },
+
+        exportStatusClass(status) {
+            return ({ pending: 'bg-warning text-dark', processing: 'bg-info text-dark', completed: 'bg-success', failed: 'bg-danger' })[status] || 'bg-secondary'
+        },
 
         // ==================================================
         // Booking Status Badge

@@ -1304,11 +1304,7 @@
 
                 <!-- Footer -->
 
-                <p class="text-muted text-center small mt-4">
-
-                    © 2026 GradeX | Examination Management Portal
-
-                </p>
+                
 
             </main>
 
