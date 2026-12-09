@@ -128,9 +128,13 @@ gradex_startup() {
 
     echo "[6/7] Configuring safe reminder mode..."
 
-    export GRADEX_REMINDER_TEST_MODE="true"
+    export GRADEX_REMINDER_TEST_MODE="${GRADEX_REMINDER_TEST_MODE:-true}"
 
-    echo "Reminder test mode: Enabled"
+    if [[ "$GRADEX_REMINDER_TEST_MODE" == "false" ]]; then
+        echo "Reminder test mode: Disabled (Actual email delivery)"
+    else
+        echo "Reminder test mode: Enabled (Safe testing)"
+    fi
 
     # --------------------------------------------------
     # Step 7: Verify internal API connectivity
@@ -167,7 +171,11 @@ print(result)
     echo "Saved credentials  : Loaded"
     echo "Redis server       : Running"
     echo "Internal API       : Healthy"
-    echo "Reminder test mode : Enabled"
+    if [[ "$GRADEX_REMINDER_TEST_MODE" == "false" ]]; then
+        echo "Reminder test mode : Disabled (Actual email delivery)"
+    else
+        echo "Reminder test mode : Enabled (Safe testing)"
+    fi
     echo ""
     echo "Celery Worker and Beat have not been started."
 
