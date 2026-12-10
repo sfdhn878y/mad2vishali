@@ -5,7 +5,6 @@ from monthly_report import build_monthly_report_email
 from celery_config import celery_app
 from email_service import send_email
 from csv_service import generate_student_csv
-from urllib.error import HTTPError
 
 from reminder_service import (
     check_reminder_redis,
@@ -162,131 +161,74 @@ def send_daily_reminders():
         )
 
     sent_count = 0
-    failed_count = 0
     duplicate_count = 0
     locked_count = 0
-    tracking_error_count = 0
-
-    failures = []
-    tracking_errors = []
 
     for reminder in reminders:
 
-        lock = None
-        email_accepted = False
+        reminder_key = generate_reminder_key(
+            reminder,
+            test_mode=test_mode
+        )
 
-        try:
+        # First duplicate check
 
-            reminder_key = generate_reminder_key(
-                reminder,
-                test_mode=test_mode
-            )
+        if is_reminder_sent(reminder_key):
 
-            # First duplicate check
+            duplicate_count += 1
+            continue
 
-            if is_reminder_sent(reminder_key):
+        # Acquire exclusive processing lock
 
-                duplicate_count += 1
-                continue
+        lock = acquire_reminder_lock(
+            reminder_key
+        )
 
-            # Acquire exclusive processing lock
+        if lock is None:
 
-            lock = acquire_reminder_lock(
-                reminder_key
-            )
+            locked_count += 1
+            continue
 
-            if lock is None:
+        # Second duplicate check after locking
 
-                locked_count += 1
-                continue
+        if is_reminder_sent(reminder_key):
 
-            # Second duplicate check after locking
+            release_reminder_lock(lock)
+            duplicate_count += 1
+            continue
 
-            if is_reminder_sent(reminder_key):
+        # Select recipient
 
-                duplicate_count += 1
-                continue
+        if test_mode:
+            recipient = test_email
+        else:
+            recipient = reminder["student_email"]
 
-            # Select recipient
+        subject, body = build_reminder_email(
+            reminder
+        )
 
-            if test_mode:
-                recipient = test_email
-            else:
-                recipient = reminder["student_email"]
+        if test_mode:
+            subject = "[TEST] " + subject
 
-            subject, body = build_reminder_email(
-                reminder
-            )
+        # Send email
 
-            if test_mode:
-                subject = "[TEST] " + subject
+        send_email(
+            recipient=recipient,
+            subject=subject,
+            body=body
+        )
 
-            # Send email
+        sent_count += 1
 
-            send_email(
-                recipient=recipient,
-                subject=subject,
-                body=body
-            )
+        # Record successful SMTP submission
 
-            email_accepted = True
-            sent_count += 1
+        mark_reminder_sent(
+            reminder_key,
+            lock
+        )
 
-            # Record successful SMTP submission
-
-            mark_reminder_sent(
-                reminder_key,
-                lock
-            )
-
-        except Exception as error:
-
-            if email_accepted:
-
-                tracking_error_count += 1
-
-                tracking_errors.append({
-                    "booking_id": reminder["booking_id"],
-                    "stage": "mark_sent",
-                    "error_type": type(error).__name__
-                })
-
-            else:
-
-                failed_count += 1
-
-                failures.append({
-                    "booking_id": reminder["booking_id"],
-                    "error_type": type(error).__name__
-                })
-
-        finally:
-
-            if lock is not None:
-
-                try:
-
-                    released = release_reminder_lock(lock)
-
-                    if not released:
-
-                        tracking_error_count += 1
-
-                        tracking_errors.append({
-                            "booking_id": reminder["booking_id"],
-                            "stage": "release_lock",
-                            "error_type": "LockNotOwned"
-                        })
-
-                except Exception as error:
-
-                    tracking_error_count += 1
-
-                    tracking_errors.append({
-                        "booking_id": reminder["booking_id"],
-                        "stage": "release_lock",
-                        "error_type": type(error).__name__
-                    })
+        release_reminder_lock(lock)
 
     return {
         "message": "Daily examination reminder task completed.",
@@ -294,12 +236,8 @@ def send_daily_reminders():
         "test_mode": test_mode,
         "total_reminders": len(reminders),
         "emails_sent": sent_count,
-        "emails_failed": failed_count,
         "duplicates_skipped": duplicate_count,
-        "locked_reminders_skipped": locked_count,
-        "tracking_error_count": tracking_error_count,
-        "failures": failures,
-        "tracking_errors": tracking_errors
+        "locked_reminders_skipped": locked_count
     }
 
 # ==========================================================
@@ -457,82 +395,54 @@ def generate_student_csv_task(job_id):
 
         raise ValueError('Invalid export job ID.')
 
-    processing_started = False
+    # Step 1: Retrieve student examination history
 
-    try:
+    data = post_internal_api(
 
-        # Step 1: Retrieve student examination history
+        f'/api/internal/exports/{job_id}/data'
 
-        data = post_internal_api(
+    )
 
-            f'/api/internal/exports/{job_id}/data'
+    student_id = data['student_id']
 
-        )
+    records = data['records']
 
-        processing_started = True
+    # Step 2: Generate CSV file
 
-        student_id = data['student_id']
+    result = generate_student_csv(
 
-        records = data['records']
+        job_id=job_id,
 
-        # Step 2: Generate CSV file
+        student_id=student_id,
 
-        result = generate_student_csv(
+        records=records
 
-            job_id=job_id,
+    )
 
-            student_id=student_id,
+    # Step 3: Mark export as completed
 
-            records=records
+    post_internal_api(
 
-        )
+        f'/api/internal/exports/{job_id}/complete'
 
-        # Step 3: Mark export as completed
+    )
 
-        post_internal_api(
+    # Step 4: Return task result
 
-            f'/api/internal/exports/{job_id}/complete'
+    return {
 
-        )
+        'message': (
+            'Student CSV export completed successfully.'
+        ),
 
-        # Step 4: Return task result
+        'job_id': job_id,
 
-        return {
+        'student_id': student_id,
 
-            'message': (
-                'Student CSV export completed successfully.'
-            ),
+        'file_name': result['file_name'],
 
-            'job_id': job_id,
+        'total_records': result['total_records'],
 
-            'student_id': student_id,
+        'status': 'completed'
 
-            'file_name': result['file_name'],
-
-            'total_records': result['total_records'],
-
-            'status': 'completed'
-
-        }
-
-    except Exception:
-
-        # Record failure only if this task claimed the job
-
-        if processing_started:
-
-            try:
-
-                post_internal_api(
-
-                    f'/api/internal/exports/{job_id}/fail'
-
-                )
-
-            except Exception:
-
-                # Preserve the original task exception
-
-                pass
-
-        raise
+    }

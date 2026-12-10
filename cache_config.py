@@ -35,12 +35,7 @@ redis_client = redis.Redis.from_url(
 
 def check_redis_connection():
 
-    try:
-        return redis_client.ping()
-
-    except redis.exceptions.RedisError as error:
-        print(f'[REDIS] Connection failed: {error}')
-        return False
+    return redis_client.ping()
 
 
 # ==================================================
@@ -60,28 +55,17 @@ def generate_cache_key(*parts):
 
 def get_cached_data(key):
 
-    try:
-        cached_value = redis_client.get(key)
+    cached_value = redis_client.get(key)
 
-        if cached_value is None:
-            print(f'[CACHE MISS] {key}')
-            return None
-
-        data = json.loads(cached_value)
-
-        print(f'[CACHE HIT] {key}')
-
-        return data
-
-    except (
-        redis.exceptions.RedisError,
-        ValueError,
-        TypeError
-    ) as error:
-
-        print(f'[CACHE ERROR] {error}')
-
+    if cached_value is None:
+        print(f'[CACHE MISS] {key}')
         return None
+
+    data = json.loads(cached_value)
+
+    print(f'[CACHE HIT] {key}')
+
+    return data
 
 
 # ==================================================
@@ -90,28 +74,17 @@ def get_cached_data(key):
 
 def set_cached_data(key, data, ttl=120):
 
-    try:
-        serialized_data = json.dumps(data)
+    serialized_data = json.dumps(data)
 
-        redis_client.set(
-            key,
-            serialized_data,
-            ex=ttl
-        )
+    redis_client.set(
+        key,
+        serialized_data,
+        ex=ttl
+    )
 
-        print(f'[CACHE SET] {key} | TTL: {ttl}s')
+    print(f'[CACHE SET] {key} | TTL: {ttl}s')
 
-        return True
-
-    except (
-        redis.exceptions.RedisError,
-        TypeError,
-        ValueError
-    ) as error:
-
-        print(f'[CACHE ERROR] {error}')
-
-        return False
+    return True
 
 
 # ==================================================
@@ -120,18 +93,11 @@ def set_cached_data(key, data, ttl=120):
 
 def delete_cached_data(key):
 
-    try:
-        deleted = redis_client.delete(key)
+    deleted = redis_client.delete(key)
 
-        print(f'[CACHE DELETE] {key}')
+    print(f'[CACHE DELETE] {key}')
 
-        return deleted
-
-    except redis.exceptions.RedisError as error:
-
-        print(f'[CACHE ERROR] {error}')
-
-        return 0
+    return deleted
 
 
 # ==================================================
@@ -140,30 +106,23 @@ def delete_cached_data(key):
 
 def invalidate_cache(pattern='*'):
 
-    try:
-        full_pattern = CACHE_PREFIX + pattern
+    full_pattern = CACHE_PREFIX + pattern
 
-        deleted_count = 0
+    deleted_count = 0
 
-        for key in redis_client.scan_iter(
-            match=full_pattern,
-            count=100
-        ):
+    for key in redis_client.scan_iter(
+        match=full_pattern,
+        count=100
+    ):
 
-            deleted_count += redis_client.delete(key)
+        deleted_count += redis_client.delete(key)
 
-        print(
-            f'[CACHE INVALIDATED] {full_pattern} | '
-            f'Deleted: {deleted_count}'
-        )
+    print(
+        f'[CACHE INVALIDATED] {full_pattern} | '
+        f'Deleted: {deleted_count}'
+    )
 
-        return deleted_count
-
-    except redis.exceptions.RedisError as error:
-
-        print(f'[CACHE ERROR] {error}')
-
-        return 0
+    return deleted_count
 
 
 # ==================================================

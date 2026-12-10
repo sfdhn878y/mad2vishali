@@ -117,12 +117,12 @@
                                         Practical
                                     </option>
 
-                                    <option value="Project Evaluation">
-                                        Project Evaluation
+                                    <option value="Project Demo">
+                                        Project Demo
                                     </option>
 
-                                    <option value="Oral Examination">
-                                        Oral Examination
+                                    <option value="Assessment">
+                                        Assessment
                                     </option>
 
                                 </select>

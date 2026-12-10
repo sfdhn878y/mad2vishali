@@ -8,6 +8,7 @@ from tasks import send_daily_reminders
 from reminder_service import (
     reminder_redis,
     generate_reminder_key,
+    is_reminder_sent,
     acquire_reminder_lock,
     release_reminder_lock
 )
@@ -100,7 +101,6 @@ class TestDailyReminders(unittest.TestCase):
         result = send_daily_reminders()
 
         self.assertEqual(result["emails_sent"], 1)
-        self.assertEqual(result["emails_failed"], 0)
         self.assertEqual(result["duplicates_skipped"], 0)
 
         self.mock_email.assert_called_once()
@@ -131,45 +131,37 @@ class TestDailyReminders(unittest.TestCase):
 
         self.assertIsNotNone(lock)
 
-        try:
+        result = send_daily_reminders()
 
-            result = send_daily_reminders()
+        self.assertEqual(result["emails_sent"], 0)
 
-            self.assertEqual(result["emails_sent"], 0)
+        self.assertEqual(
+            result["locked_reminders_skipped"],
+            1
+        )
 
-            self.assertEqual(
-                result["locked_reminders_skipped"],
-                1
-            )
+        self.mock_email.assert_not_called()
 
-            self.mock_email.assert_not_called()
+        release_reminder_lock(lock)
 
-        finally:
+    # Test 4: Failed email is not marked as sent
 
-            release_reminder_lock(lock)
-
-    # Test 4: Failed email can be retried
-
-    def test_failed_email_recovery(self):
+    def test_failed_email_not_marked(self):
 
         self.mock_email.side_effect = RuntimeError(
             "Simulated email failure"
         )
 
-        first = send_daily_reminders()
+        with self.assertRaises(RuntimeError):
 
-        self.assertEqual(first["emails_sent"], 0)
-        self.assertEqual(first["emails_failed"], 1)
+            send_daily_reminders()
 
-        self.mock_email.side_effect = None
-        self.mock_email.return_value = True
+        key = generate_reminder_key(
+            self.reminder,
+            True
+        )
 
-        second = send_daily_reminders()
-
-        self.assertEqual(second["emails_sent"], 1)
-        self.assertEqual(second["emails_failed"], 0)
-
-        self.assertEqual(self.mock_email.call_count, 2)
+        self.assertFalse(is_reminder_sent(key))
 
     # Test 5: Test and live reminders are independent
 

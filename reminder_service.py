@@ -113,9 +113,5 @@ def release_reminder_lock(lock):
     if lock is None:
         return False
 
-    try:
-        lock.release()
-        return True
-
-    except redis.exceptions.LockNotOwnedError:
-        return False
+    lock.release()
+    return True

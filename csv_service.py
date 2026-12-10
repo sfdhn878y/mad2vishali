@@ -16,12 +16,12 @@ EXPORT_DIRECTORY = (
 CSV_HEADERS = [
 
     'Student ID',
-    'Exam Name',
+    'Examination Name',
     'Course',
-    'Exam Date',
+    'Examination Date',
     'Examiner',
-    'Marks',
-    'Status'
+    'Marks Obtained',
+    'Booking Status'
 
 ]
 
@@ -79,81 +79,71 @@ def generate_student_csv(job_id, student_id, records):
 
     temporary_path = None
 
-    try:
+    # Write to a temporary file first
 
-        # Write to a temporary file first
+    with tempfile.NamedTemporaryFile(
 
-        with tempfile.NamedTemporaryFile(
+        mode='w',
 
-            mode='w',
+        newline='',
 
-            newline='',
+        encoding='utf-8-sig',
 
-            encoding='utf-8-sig',
+        dir=EXPORT_DIRECTORY,
 
-            dir=EXPORT_DIRECTORY,
+        suffix='.tmp',
 
-            suffix='.tmp',
+        delete=False
 
-            delete=False
+    ) as csv_file:
 
-        ) as csv_file:
+        temporary_path = Path(csv_file.name)
 
-            temporary_path = Path(csv_file.name)
+        writer = csv.writer(csv_file)
 
-            writer = csv.writer(csv_file)
+        # Write column headers
 
-            # Write column headers
+        writer.writerow(CSV_HEADERS)
 
-            writer.writerow(CSV_HEADERS)
+        # Write examination records
 
-            # Write examination records
+        for record in records:
 
-            for record in records:
+            if record['student_id'] != student_id:
 
-                if record['student_id'] != student_id:
+                raise ValueError(
+                    'Export record ownership mismatch.'
+                )
 
-                    raise ValueError(
-                        'Export record ownership mismatch.'
-                    )
+            row = [
 
-                row = [
+                record['student_id'],
 
-                    record['student_id'],
+                record['exam_name'],
 
-                    record['exam_name'],
+                record['course_name'],
 
-                    record['course_name'],
+                record['exam_date'],
 
-                    record['exam_date'],
+                record['examiner_name'],
 
-                    record['examiner_name'],
+                record['marks'],
 
-                    record['marks'],
+                record['status']
 
-                    record['status']
+            ]
 
-                ]
+            writer.writerow([
 
-                writer.writerow([
+                sanitize_csv_value(value)
 
-                    sanitize_csv_value(value)
+                for value in row
 
-                    for value in row
+            ])
 
-                ])
+    # Publish only the fully generated file
 
-        # Publish only the fully generated file
-
-        os.replace(temporary_path, file_path)
-
-    except Exception:
-
-        if temporary_path is not None:
-
-            temporary_path.unlink(missing_ok=True)
-
-        raise
+    os.replace(temporary_path, file_path)
 
     return {
 

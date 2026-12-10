@@ -76,6 +76,18 @@
 
                 <div v-if="dashboard && !loading && !loadFailed">
 
+                    <div class="d-flex justify-content-end mb-3">
+
+                        <button
+                            class="btn btn-gradex"
+                            :disabled="exportRequesting"
+                            @click="exportHistory"
+                        >
+                            Export Examination History (CSV)
+                        </button>
+
+                    </div>
+
                     <!-- Welcome Banner -->
 
                     <div
@@ -916,7 +928,9 @@ export default {
 
             errorMessage: '',
 
-            infoMessage: ''
+            infoMessage: '',
+
+            exportRequesting: false
 
         }
 
@@ -1081,6 +1095,36 @@ export default {
     methods: {
 
         // Retrieve Student Dashboard
+
+        async exportHistory() {
+
+            this.exportRequesting = true
+
+            this.errorMessage = ''
+
+            try {
+
+                const response = await api.post('/student/exports', {})
+
+                this.infoMessage = response.data.message
+
+            }
+
+            catch (error) {
+
+                this.errorMessage =
+                    error.response?.data?.message ||
+                    'Unable to request the CSV export.'
+
+            }
+
+            finally {
+
+                this.exportRequesting = false
+
+            }
+
+        },
 
         async loadDashboard() {
 

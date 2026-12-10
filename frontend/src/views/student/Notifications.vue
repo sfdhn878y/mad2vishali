@@ -1495,7 +1495,6 @@ export default {
 
     border-left: 4px solid transparent;
 
-    transition: background-color 0.2s ease;
 
 }
 

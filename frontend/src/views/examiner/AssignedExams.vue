@@ -121,8 +121,16 @@
                                     Draft
                                 </option>
 
-                                <option value="Active">
-                                    Active
+                                <option value="Slot Creation">
+                                    Slot Creation
+                                </option>
+
+                                <option value="Booking Open">
+                                    Booking Open
+                                </option>
+
+                                <option value="Closed">
+                                    Closed
                                 </option>
 
                                 <option value="Completed">
@@ -862,6 +870,14 @@
                                     Manage Slots
                                 </button>
 
+                                <button
+                                    v-if="exam.status !== 'Draft' && exam.status !== 'Completed'"
+                                    class="btn btn-outline-danger btn-sm"
+                                    @click="completeExamination(exam.id)"
+                                >
+                                    Mark Completed
+                                </button>
+
                             </div>
 
                         </div>
@@ -953,7 +969,7 @@ export default {
 
             return this.examinations.filter(
 
-                exam => exam.status === 'Active'
+                exam => ['Slot Creation', 'Booking Open', 'Closed'].includes(exam.status)
 
             ).length
 
@@ -1147,6 +1163,33 @@ export default {
         },
 
 
+        // Mark Examination as Completed
+
+        async completeExamination(examId) {
+
+            if (!window.confirm('Mark this examination as completed?')) {
+
+                return
+
+            }
+
+            try {
+
+                await api.patch(`/examiner/examinations/${examId}/complete`)
+
+                await this.loadExaminations()
+
+            }
+
+            catch (error) {
+
+                this.handleError(error, 'Unable to complete the examination.')
+
+            }
+
+        },
+
+
         // View Individual Examination Details
 
         async viewDetails(examId) {
@@ -1330,7 +1373,7 @@ export default {
 
         statusClass(status) {
 
-            if (status === 'Active') {
+            if (status === 'Slot Creation' || status === 'Booking Open') {
 
                 return 'bg-success'
 

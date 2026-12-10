@@ -618,7 +618,7 @@
                                             </button>
 
                                             <button
-                                                v-if="slot.stored_status === 'Closed'"
+                                                v-if="slot.stored_status === 'Cancelled'"
                                                 class="btn btn-outline-success btn-sm"
                                                 :disabled="
                                                     processing ||
@@ -1367,7 +1367,8 @@ export default {
                 statuses: [
                     'Available',
                     'Full',
-                    'Closed',
+                    'Cancelled',
+                    'Completed',
                     'Expired'
                 ]
 
@@ -1472,7 +1473,7 @@ export default {
                 },
 
                 {
-                    title: 'Closed Slots',
+                    title: 'Cancelled Slots',
                     value: this.statistics.closed_slots,
                     color: 'text-danger'
                 },
@@ -2226,7 +2227,9 @@ export default {
 
                 Full: 'bg-warning text-dark',
 
-                Closed: 'bg-danger',
+                Cancelled: 'bg-danger',
+
+                Completed: 'bg-primary',
 
                 Expired: 'bg-secondary',
 

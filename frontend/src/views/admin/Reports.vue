@@ -2719,7 +2719,6 @@ export default {
 
     border-radius: 4px 4px 0 0;
 
-    transition: height 0.3s ease;
 
 }
 
